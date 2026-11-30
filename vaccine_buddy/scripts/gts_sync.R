@@ -1,7 +1,7 @@
 # =============================================================================
 # gts_sync.R -- copy GTS team GPS into the Vaccine Buddy database. Runs on the
 # VM only (cron, every 15 minutes); the app never calls GTS for track points,
-# it reads what this script saved (gts_points / gts_days).
+# it reads what this script saved (gts_points / gts_days). All fields of track and raw_track are kept in gts_raw.
 #
 #   Rscript scripts/gts_sync.R            every round in data/gts_grids/rounds.csv
 #                                         that is running now
@@ -11,8 +11,8 @@
 # (no later than day 1 + plan days + 14). Today is read on every run; an
 # earlier day is read again at most once an hour until a copy taken
 # GTS_CACHE_AFTER_H (48 h, R/gts.R) after the day ended is saved -- phones
-# upload late -- and is then final and left alone. Only the fields the app
-# uses are kept (gts_points); scripts/gts_archive.R keeps everything (gts_raw).
+# upload late -- and is then final and left alone. Every track and raw_track
+# row is kept with all its fields (gts_raw), and gts_points is refreshed for the app.
 #
 # Run from the vaccine_buddy/ folder (it reads .env, R/gts.R and R/vb_db.R).
 # Needs R packages DBI, RPostgres, pool, httr2, jsonlite, dplyr, lubridate
@@ -51,7 +51,7 @@ for (i in seq_len(nrow(rounds))) {
     # today: every run; earlier days still within 48 h: at most once an hour
     if (d < today && !is.null(st) && difftime(Sys.time(), st$pulled_at, units = 'mins') < 60) next
     t0 <- Sys.time()
-    n <- tryCatch(NROW(.gts_day(rid, d, force = TRUE)),
+    n <- tryCatch(NROW(.gts_day(rid, d, force = TRUE, raw = TRUE)),   # track + raw_track, all fields (gts_raw)
                   error = function(e) { say('round ', rid, ' ', format(d), ' FAILED: ', conditionMessage(e)); NA })
     if (is.na(n)) { failed <- failed + 1; next }
     say('round ', rid, ' ', format(d), ': ', n, ' points saved (', round(as.numeric(difftime(Sys.time(), t0, units = 'secs'))), ' s)',

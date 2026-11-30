@@ -288,10 +288,10 @@ gts_grid <- function(grid_file) {
   tr <- gts_get(sprintf('track/%d', round_id), list(`$filter` = w))
   # the health areas' GTS IDs, for the GTS map links
   if (nrow(tr)) tryCatch(gts_learn_area_ids(round_id, tr), error = function(e) message('[gts ids] ', conditionMessage(e)))
-  # raw = TRUE (gts_archive_day): all fields, kept in gts_raw; otherwise only what's used (smaller download)
+  # raw_track: only id + Valid (its other fields repeat track's), unless raw = TRUE (gts_archive_day: all fields kept)
   rw <- gts_get(sprintf('raw_track/%d', round_id), if (raw) list(`$filter` = w) else list(`$filter` = w, `$select` = 'id,Valid'))
-  # with raw = TRUE, everything read from GTS is kept, all fields (gts_raw)
-  if (db && raw) for (s in list(list('track', tr), list('raw_track', rw)))
+  # every track point is kept with all its fields (gts_raw); raw_track too when raw = TRUE
+  if (db) for (s in if (raw) list(list('track', tr), list('raw_track', rw)) else list(list('track', tr)))
     tryCatch(vb_gts_save_raw(round_id, s[[1]], s[[2]], 'GPS_Timestamp_UTC'),
              error = function(e) message('[gts db] could not save ', s[[1]], ' ', key, ': ', conditionMessage(e)))
   out <- if (nrow(tr) == 0) NULL else {
