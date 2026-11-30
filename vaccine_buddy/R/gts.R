@@ -34,7 +34,7 @@ GTS_VISIT_MIN_POINTS <- 2L   # a targeted area (cell) is visited once it has thi
   httr2::request(url) |>
     httr2::req_auth_basic(user, pw) |>
     httr2::req_headers(Prefer = 'odata.maxpagesize=50000') |>
-    httr2::req_timeout(300) |>
+    httr2::req_timeout(900) |>
     httr2::req_retry(max_tries = 4, backoff = function(i) 5 * i,
                      is_transient = function(r) httr2::resp_status(r) %in% c(429, 500, 502, 503, 504)) |>
     httr2::req_error(body = function(r) if (httr2::resp_status(r) == 401)
@@ -260,7 +260,7 @@ gts_grid <- function(grid_file) {
 #' one is read from GTS again (late uploads) and its saved copy replaced;
 #' force = TRUE always reads GTS. Without the database every day is read
 #' from GTS. Final days are kept in memory either way.
-.gts_day <- function(round_id, day, force = FALSE) {
+.gts_day <- function(round_id, day, force = FALSE, raw = FALSE) {
   key <- paste(round_id, day)
   if (!force && !is.null(.day_cache[[key]])) return(.day_cache[[key]])
   from <- as.POSIXct(format(day), tz = ODK_TZ); to <- as.POSIXct(format(day + 1), tz = ODK_TZ)
@@ -288,9 +288,10 @@ gts_grid <- function(grid_file) {
   tr <- gts_get(sprintf('track/%d', round_id), list(`$filter` = w))
   # the health areas' GTS IDs, for the GTS map links
   if (nrow(tr)) tryCatch(gts_learn_area_ids(round_id, tr), error = function(e) message('[gts ids] ', conditionMessage(e)))
-  rw <- gts_get(sprintf('raw_track/%d', round_id), list(`$filter` = w))
-  # everything read from GTS is kept, all fields (gts_raw)
-  if (db) for (s in list(list('track', tr), list('raw_track', rw)))
+  # raw = TRUE (gts_archive_day): all fields, kept in gts_raw; otherwise only what's used (smaller download)
+  rw <- gts_get(sprintf('raw_track/%d', round_id), if (raw) list(`$filter` = w) else list(`$filter` = w, `$select` = 'id,Valid'))
+  # with raw = TRUE, everything read from GTS is kept, all fields (gts_raw)
+  if (db && raw) for (s in list(list('track', tr), list('raw_track', rw)))
     tryCatch(vb_gts_save_raw(round_id, s[[1]], s[[2]], 'GPS_Timestamp_UTC'),
              error = function(e) message('[gts db] could not save ', s[[1]], ' ', key, ': ', conditionMessage(e)))
   out <- if (nrow(tr) == 0) NULL else {
@@ -318,7 +319,7 @@ gts_archive_day <- function(round_id, day, say = function(...) { cat(..., '\n', 
   day <- as.Date(day)
 
   say(format(day), ': track + raw_track ...')
-  pts <- .gts_day(round_id, day, force = TRUE)
+  pts <- .gts_day(round_id, day, force = TRUE, raw = TRUE)
   say(format(day), ': track ', NROW(pts), ' points saved')
   forms <- gts_get('odk_table_names')
   forms <- forms[as.integer(forms$tracking_round_id) == as.integer(round_id), ]

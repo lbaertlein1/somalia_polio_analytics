@@ -1,16 +1,18 @@
 # =============================================================================
 # gts_sync.R -- copy GTS team GPS into the Vaccine Buddy database. Runs on the
 # VM only (cron, every 15 minutes); the app never calls GTS for track points,
-# it reads what this script saved (gts_points / gts_days; all fields in gts_raw).
+# it reads what this script saved (gts_points / gts_days).
 #
 #   Rscript scripts/gts_sync.R            every round in data/gts_grids/rounds.csv
 #                                         that is running now
 #   Rscript scripts/gts_sync.R 1256       one round, whatever the date
 #
 # Which days: Somalia local days from 3 days before the round's day 1 to today
-# (no later than day 1 + plan days + 14). A day is read from GTS again until a
-# copy taken GTS_CACHE_AFTER_H (48 h, R/gts.R) after the day ended is saved --
-# phones upload late -- and is then final and left alone.
+# (no later than day 1 + plan days + 14). Today is read on every run; an
+# earlier day is read again at most once an hour until a copy taken
+# GTS_CACHE_AFTER_H (48 h, R/gts.R) after the day ended is saved -- phones
+# upload late -- and is then final and left alone. Only the fields the app
+# uses are kept (gts_points); scripts/gts_archive.R keeps everything (gts_raw).
 #
 # Run from the vaccine_buddy/ folder (it reads .env, R/gts.R and R/vb_db.R).
 # Needs R packages DBI, RPostgres, pool, httr2, jsonlite, dplyr, lubridate
@@ -46,6 +48,8 @@ for (i in seq_len(nrow(rounds))) {
     st <- vb_gts_day_status(rid, d)
     final_after <- as.POSIXct(format(d + 1), tz = ODK_TZ) + GTS_CACHE_AFTER_H * 3600
     if (!is.null(st) && st$pulled_at >= final_after) next                 # final copy already saved
+    # today: every run; earlier days still within 48 h: at most once an hour
+    if (d < today && !is.null(st) && difftime(Sys.time(), st$pulled_at, units = 'mins') < 60) next
     t0 <- Sys.time()
     n <- tryCatch(NROW(.gts_day(rid, d, force = TRUE)),
                   error = function(e) { say('round ', rid, ' ', format(d), ' FAILED: ', conditionMessage(e)); NA })
