@@ -19,9 +19,97 @@ normalize_phone <- function(x) {
   ifelse(nchar(d) <= 9 & nchar(d) >= 7, paste0('252', d), d)
 }
 
+#' WhatsApp click-to-send link. A recipient that is a WhatsApp group
+#' (phone 'group') gets no number: WhatsApp then asks which chat to send
+#' to, groups included, with the text filled in.
 wa_link <- function(phone, text) {
-  paste0('https://wa.me/', if (is.null(phone)) '' else normalize_phone(phone),
-         '?text=', utils::URLencode(text, reserved = TRUE))
+  num <- if (is.null(phone)) '' else ifelse(is_group(phone), '', normalize_phone(phone))
+  paste0('https://wa.me/', num, '?text=', utils::URLencode(text, reserved = TRUE))
+}
+
+#' District recipients are stored with phone 'group' when they are the
+#' district's WhatsApp group (supervisors table, health_area_name '').
+is_group <- function(phone) tolower(trimws(dplyr::coalesce(as.character(phone), ''))) == 'group'
+
+# --- Message text, English and Somali -------------------------------------------
+# All the wording of the messages sent on screen, in one place so it can be
+# corrected without touching the code below. %s / %d are filled in
+# (district, date, health area, name, number) in the order shown.
+#
+# The Somali is a first draft (Nov 2026), in use but still to be refined by
+# a Somali speaker -- especially the terms for "health area supervisor",
+# "missed places" and "team GPS".
+MSG_LANGS <- c(English = 'en', Somali = 'so')
+MSG_TEXT <- list(
+  en = list(
+    title       = 'Missed places \u2013 %s district',                     # district (My Maps message)
+    title_gts   = 'Vaccine Buddy coverage \u2013 %s district',            # district (GTS message)
+    data_to     = 'From Vaccine Buddy team GPS up to %s',                 # date
+    date_format = '%d %b',
+    intro       = 'Health area supervisors: tap the link for your health area to see the places vaccination teams did not visit.',
+    intro_gts   = 'Health area supervisors:\n1. Tap the link for your health area to open its map.\n2. Tap a place on the map, then tap *Guide me to this location* for directions in Google Maps.',
+    geo         = 'Geo coverage %s%%',                                    # percent
+    no_gps      = 'No Vaccine Buddy data received',
+    no_missed   = 'No Missed Places Remaining',
+    place_1     = '1 Missed Place',
+    places_n    = '%d Missed Places',                                     # number
+    link_later  = '(map link to come)'
+  ),
+  so = list(
+    title       = 'Meelaha la seegay \u2013 degmada %s',
+    title_gts   = 'Baaxadda Goobaha lagaaray \u2013 degmada %s',
+    data_to     = 'Xogta GPS-ka kooxaha Vaccine Buddy ilaa %s',
+    date_format = '%d/%m/%Y',
+    intro       = 'Kormeerayaasha aagagga caafimaadka: riixa link-ga aaggiinna caafimaadka si aad u aragtaan meelaha ay kooxaha tallaalku gaari waayeen.',
+    intro_gts   = 'Kormeerayaasha aagagga caafimaadka:\n1. Riix link-ga aaggaaga caafimaadka si aad u furto khariidaddiisa.\n2. Riix meel khariidadda ku taal, kadibna riix *Guide me to this location* si aad tilmaamo uga hesho Google Maps.',
+    geo         = 'Daboolka juquraafi %s%%',
+    no_gps      = 'Xog Vaccine Buddy lama helin',
+    no_missed   = 'Ma jiraan meelo la seegay oo haray',
+    place_1     = '1 meel oo la seegay',
+    places_n    = '%d meelood oo la seegay',
+    link_later  = '(link-ga khariidadda wuu soo socdaa)'
+  )
+)
+
+#' Geocoverage as GTS shows it: a whole percent ("1%" for 0.6%).
+fmt_geo <- function(pct) ifelse(is.na(pct), '\u2013', as.character(round(pct)))
+
+#' The district message, written for the health area supervisors who end up
+#' reading it (relays forward it as it is, so it names no one): every
+#' health area of the district with its status and map link. The same for
+#' every recipient in a district. `lang`: 'en' or 'so' (MSG_TEXT).
+#' `source` 'gts' (in use): every health area's GTS geocoverage (or "No
+#' Vaccine Buddy data received") and its live GTS map; `areas`:
+#' data.frame(health_area, geo_pct, has_data, url).
+#' `source` 'mymaps' (kept for later): missed places counts, and a Google My
+#' Maps map for health areas with missed places; `areas`:
+#' data.frame(health_area, n_places, has_data, url).
+district_message <- function(district, data_to, areas, lang = 'en', source = 'gts') {
+  t <- MSG_TEXT[[lang]]
+  a <- areas[order(areas$health_area), ]
+  link <- ifelse(is.na(a$url), t$link_later, a$url)
+  if (source == 'gts') {
+    status <- ifelse(!a$has_data %in% TRUE, t$no_gps, sprintf(t$geo, fmt_geo(a$geo_pct)))
+    with_link <- rep(TRUE, nrow(a))
+  } else {
+    n_txt <- ifelse(a$n_places == 1, t$place_1, sprintf(t$places_n, as.integer(a$n_places)))
+    status <- ifelse(!a$has_data %in% TRUE, t$no_gps, ifelse(a$n_places == 0, t$no_missed, n_txt))
+    with_link <- a$has_data %in% TRUE & a$n_places > 0
+  }
+  # One block per health area -- a bullet and its name in bold (WhatsApp
+  # *...*), its status, its link -- with a divider line between blocks, so
+  # each link sits clearly under its own health area
+  line <- ifelse(with_link, sprintf('• *%s*\n%s\n%s', a$health_area, status, link),
+                 sprintf('• *%s*\n%s', a$health_area, status))
+  line <- paste(line, collapse = '\n────────\n')
+  paste(c(
+    sprintf(if (source == 'gts') t$title_gts else t$title, district),
+    sprintf(t$data_to, format(as.Date(data_to), t$date_format)),
+    '',
+    if (source == 'gts') t$intro_gts else t$intro,
+    '',
+    line
+  ), collapse = '\n')
 }
 
 # Opens Google Maps navigation to the point (the app on phones).

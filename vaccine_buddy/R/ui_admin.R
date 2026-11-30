@@ -7,24 +7,37 @@
 # campaign, for users with little training -- not an analysis dashboard.
 # Everything is per campaign + district (selected top right), in three
 # steps, each leading to the next:
-#   1 Find missed places   dates -> find missed squares -> paint squares on/off
-#                          -> split into places -> check map and list -> save
+#   1 Find missed places   dates -> GTS targeted areas not visited (R/gts.R)
+#                          -> paint cells missed / visited -> check -> save
 #   2 Check supervisors    who gets each health area's list -> continue
-#   3 Send                 WhatsApp click-to-send per supervisor, live follow-up
+#   3 Send                 WhatsApp click-to-send per supervisor with the
+#                          health area's Google My Maps link
 # Messages are prepared automatically for the newest saved list.
 # Coverage figures (share visited, population reached) are deliberately
 # never shown; only missed places and the approximate children in each.
-# Admin page (admins only): users, each campaign's teams (which health area
-# each belongs to, or none, or ignored) and three analysis settings.
+# Admin page (admins only): users, each campaign's teams (ignored or not)
+# and settings.
 #
-# Districts with no health areas drawn in the adjuster use health areas
-# taken from the team names (infer_health_areas()); their maps show the
-# district outline but no health area boundaries.
+# Only campaigns linked to a GTS round (data/gts_grids/rounds.csv) can be
+# searched. Local place names still come from ODK (status and "Check for new
+# place names" on the Find tab). The older 100 m WorldPop analysis
+# (analysis.R), the Vaccine Buddy tracks in ODK and the other ways of sending (places list, supervisor app link,
+# PDF maps -- prepare_messages() still takes them) stay in the code, out of
+# the screens.
 # =============================================================================
 
 # styles.css hides DataTables paging/search chrome (as in the adjuster), so
 # tables show every row in a scroll box instead of pages.
 DT_OPTS <- list(paging = FALSE, scrollY = '40vh', scrollX = TRUE, dom = 't')
+
+# GTS targeted areas on the Find map: missed, visited (a valid team GPS
+# point inside), or not visited but left out (taken off by hand, or in a
+# health area with no team GPS)
+CELL_STYLE <- list(
+  missed  = list(color = '#7f1d1d', weight = 0.8, opacity = 0.9, fillColor = '#dc2626', fillOpacity = 0.45),
+  visited = list(color = '#15803d', weight = 0.4, opacity = 0.6, fillColor = '#22c55e', fillOpacity = 0.15),
+  off     = list(color = '#94a3b8', weight = 0.4, opacity = 0.7, fillColor = '#94a3b8', fillOpacity = 0.05)
+)
 
 # "ELDAS HC T3 (60 m away)" -- the vaccination team whose GPS track came
 # closest to a missed place (or its mapped team area, where there is one)
@@ -34,19 +47,13 @@ DT_OPTS <- list(paging = FALSE, scrollY = '40vh', scrollX = TRUE, dom = 't')
          team_label(pl$assigned_team))
 }
 
-# A button in a table row or map popup that sends `input` = {i, nonce}
-# without also selecting the row
-.row_btn <- function(input, i, label) {
-  sprintf('<button class="btn btn-default btn-xs" onclick="event.stopPropagation(); Shiny.setInputValue(\'%s\', {i: %d, nonce: Math.random()}, {priority: \'event\'})">%s</button>',
-          input, i, label)
-}
-
 # The analysis settings admins can change (Admin page): setting = label.
 # Everything else in DEFAULT_PARAMS is fixed.
+# The district pickers, one on each page that works on one district (kept the same)
+DISTRICT_INPUTS <- c('district_rec', 'district_send')
+
 PARAM_UI <- c(
-  min_place_u5       = 'Only list missed places with at least this many children',
-  max_place_children = 'Split missed areas with more than this many children',
-  no_map_reach_m     = 'Districts with no health areas drawn: look for missed places this far from team tracks (m)'
+  label_max_m = 'Describe each missed cell from a landmark (health facility, IDP site, local place name) within this distance (m)'
 )
 
 # A team's role, as shown on the Admin page
@@ -124,62 +131,38 @@ admin_ui <- function() {
           var g = w.getMap().layerManager.getLayerGroup('places', false);
           if (g) g.eachLayer(function(l) { if (l.bringToFront) l.bringToFront(); });
         });
-        // Painting missed places on the Find map, on the analysis's own 100 m
-        // grid (mechanics as the health area adjuster's paint-app.js): left
-        // button paints the grid cell under the brush, right button drags
-        // the map; on release the stroke's cells go to input$paint_cells.
-        // The grid comes from the server (m.grid: its UTM extent and a local
-        // affine lon/lat <-> UTM fit). State lives on each map object, since
-        // the map is redrawn when the district changes.
+        // Painting missed places on the Find map (mechanics as the health
+        // area adjuster's paint-app.js): the left button paints with a round
+        // brush, the right button drags the map. On release the stroke -- its
+        // path and the brush radius -- goes to input$paint_cells, and the
+        // server picks the GTS cells it touched. State lives on each map
+        // object, since the map is redrawn when the district changes.
         Shiny.addCustomMessageHandler('paint_mode', function(m) {
           var w = HTMLWidgets.find('#an_map'); if (!w || !w.getMap()) return;
           var map = w.getMap();
           var P = map._vbPaint;
           if (!P) {
-            P = map._vbPaint = {on: false, down: false, cells: {}, stroke: null, pending: [], last: null, pan: null,
+            P = map._vbPaint = {on: false, down: false, path: [], last: null, stroke: null, pending: [], pan: null, size: 100,
                                 brush: L.circle([0, 0], {radius: 50, color: '#222', weight: 1, opacity: 0.7, fillOpacity: 0.05, interactive: false})};
-            var toLL = function(x, y) { var g = P.g, dx = x - g.x0, dy = y - g.y0; return [g.lat0 + g.c * dx + g.d * dy, g.lon0 + g.a * dx + g.b * dy]; };
-            var toXY = function(ll) { var g = P.g, dl = ll.lng - g.lon0, dp = ll.lat - g.lat0;
-                                      return [g.x0 + g.ia * dl + g.ib * dp, g.y0 + g.ic * dl + g.id * dp]; };
-            // the cell under the brush centre, and every cell whose centre
-            // is under the brush (P.size: its diameter in metres)
-            var paintXY = function(x, y) {
-              var g = P.g, rad = (P.size || g.cs) / 2, n = Math.ceil(rad / g.cs);
-              var c0 = Math.floor((x - g.xmin) / g.cs), r0 = Math.floor((g.ymax - y) / g.cs);
-              paintCell(c0, r0);
-              for (var dr = -n; dr <= n; dr++) for (var dc = -n; dc <= n; dc++) {
-                var cx = g.xmin + (c0 + dc + 0.5) * g.cs, cy = g.ymax - (r0 + dr + 0.5) * g.cs;
-                if (Math.hypot(cx - x, cy - y) <= rad) paintCell(c0 + dc, r0 + dr);
-              }
-            };
-            var paintCell = function(col, row) {
-              var g = P.g;
-              if (col < 0 || row < 0 || col >= g.ncol || row >= g.nrow) return;
-              var k = row * g.ncol + col + 1;   // terra cell number
-              if (P.cells[k]) return; P.cells[k] = true;
-              var x0 = g.xmin + col * g.cs, y1 = g.ymax - row * g.cs;
-              L.polygon([toLL(x0, y1), toLL(x0 + g.cs, y1), toLL(x0 + g.cs, y1 - g.cs), toLL(x0, y1 - g.cs)],
-                        {stroke: false, fillColor: P.erase ? '#64748b' : '#dc2626', fillOpacity: 0.55, interactive: false}).addTo(P.stroke);
-            };
-            // every cell along the way, however fast the mouse moves
-            var paintTo = function(ll) {
-              var p = toXY(ll), q = P.last || p, n = Math.max(1, Math.ceil(Math.hypot(p[0] - q[0], p[1] - q[1]) / (P.g.cs / 4)));
-              for (var i = 1; i <= n; i++) paintXY(q[0] + (p[0] - q[0]) * i / n, q[1] + (p[1] - q[1]) * i / n);
-              P.last = p;
+            var dab = function(ll) {
+              P.path.push([ll.lng, ll.lat]); P.last = ll;
+              L.circle(ll, {radius: P.size / 2, stroke: false, fillColor: P.erase ? '#64748b' : '#dc2626', fillOpacity: 0.35,
+                            interactive: false}).addTo(P.stroke);
             };
             var box = map.getContainer();
             L.DomEvent.on(box, 'contextmenu', function(e) { if (P.on) L.DomEvent.preventDefault(e); });
             L.DomEvent.on(box, 'mousedown', function(e) {
-              if (!P.on || !P.g) return;
+              if (!P.on) return;
               if (e.button === 0) {
-                P.down = true; P.cells = {}; P.last = null; P.stroke = L.layerGroup().addTo(map);
-                paintTo(map.mouseEventToLatLng(e)); L.DomEvent.preventDefault(e);
+                P.down = true; P.path = []; P.stroke = L.layerGroup().addTo(map);
+                dab(map.mouseEventToLatLng(e)); L.DomEvent.preventDefault(e);
               } else if (e.button === 2) { P.pan = {x: e.clientX, y: e.clientY}; L.DomEvent.preventDefault(e); }
             });
             map.on('mousemove', function(e) {
               if (!P.on) return;
               P.brush.setLatLng(e.latlng); if (!map.hasLayer(P.brush)) P.brush.addTo(map);
-              if (P.down) paintTo(e.latlng);
+              // a dab every quarter brush (the server joins them into one line)
+              if (P.down && map.distance(P.last, e.latlng) >= P.size / 4) dab(e.latlng);
             });
             L.DomEvent.on(document, 'mousemove', function(e) {
               if (!P.pan) return;
@@ -189,22 +172,27 @@ admin_ui <- function() {
               if (e.button === 2) { P.pan = null; return; }
               if (e.button !== 0 || !P.down) return;
               P.down = false;
-              var ks = Object.keys(P.cells).map(Number);
-              if (!ks.length) { map.removeLayer(P.stroke); return; }
-              P.pending.push(P.stroke);   // shown until the server has added the place
-              Shiny.setInputValue('paint_cells', {cells: ks, nonce: Math.random()}, {priority: 'event'});
+              P.pending.push(P.stroke);   // shown until the server has changed the cells
+              Shiny.setInputValue('paint_cells', {path: P.path, radius: P.size / 2, nonce: Math.random()}, {priority: 'event'});
             });
           }
           if (m.clear) { var s = P.pending.shift(); if (s) map.removeLayer(s); return; }
-          if ('erase' in m) P.erase = m.erase;   // remove squares instead of adding them
+          if ('erase' in m) P.erase = m.erase;   // mark cells visited instead of missed
           if (m.size) { P.size = m.size; P.brush.setRadius(m.size / 2); }
           if (m.on === undefined) return;
-          P.on = m.on; if (m.grid) P.g = m.grid;
+          P.on = m.on;
           if (m.on) { map.dragging.disable(); map.doubleClickZoom.disable(); }
           else {
             map.dragging.enable(); map.doubleClickZoom.enable(); P.down = false; P.pan = null;
             map.removeLayer(P.brush); P.pending.forEach(function(s) { map.removeLayer(s); }); P.pending = [];
           }
+        });
+        // The Find map's cells recoloured in place (missed / visited), by layerId
+        Shiny.addCustomMessageHandler('cell_style', function(m) {
+          var w = HTMLWidgets.find('#an_map'); if (!w || !w.getMap()) return;
+          var lm = w.getMap().layerManager;
+          var set = function(ids, st) { [].concat(ids || []).forEach(function(id) { var l = lm.getLayer('shape', id); if (l) l.setStyle(st); }); };
+          set(m.missed, m.missed_style); set(m.visited, m.visited_style);
         });
       "))
     ),
@@ -216,71 +204,31 @@ admin_ui <- function() {
       div(id = 'app-header',
           div(id = 'header-title',
               tags$span('Vaccine Buddy Follow-up', style = 'font-size: 14px; line-height: 1;'),
-              tags$span('Missed places for health area supervisors', style = 'color: #0d9488; font-size: 14px; line-height: 1;')),
+              tags$span('Coverage maps for health area supervisors', style = 'color: #0d9488; font-size: 14px; line-height: 1;')),
           div(id = 'header-tabs',
-              tags$button(class = 'hdr-tab hdr-tab-active', `data-tab` = 'find', '1  Find missed places'),
-              tags$button(class = 'hdr-tab', `data-tab` = 'supervisors', '2  Check supervisors'),
-              tags$button(class = 'hdr-tab', `data-tab` = 'send', '3  Send to supervisors')),
+              tags$button(class = 'hdr-tab hdr-tab-active', `data-tab` = 'supervisors', '1  Recipients'),
+              tags$button(class = 'hdr-tab', `data-tab` = 'send', '2  Send'),
+              tags$button(class = 'hdr-tab', `data-tab` = 'analytics', icon('chart-line'), ' Analytics')),
           div(id = 'header-right',
               div(class = 'hdr-sel', span('Campaign'), selectInput('campaign', NULL, choices = NULL, width = '200px')),
-              div(class = 'hdr-sel', span('District'), selectInput('district', NULL, choices = NULL, width = '160px')),
               shinyjs::hidden(tags$button(id = 'hdr_admin', class = 'hdr-tab', `data-tab` = 'admin',
                                           style = 'align-self: center; border-radius: 4px; padding: 5px 12px;', icon('gear'), ' Admin')),
               uiOutput('who', inline = TRUE))),
 
       tabsetPanel(
-        id = 'main_tabs', type = 'tabs',
+        id = 'main_tabs', type = 'tabs', selected = 'supervisors',
 
-        tabPanel('Find missed places', value = 'find', tab_layout(
+        tabPanel('Recipients', value = 'supervisors', tab_layout(
           sidebar = tagList(
-            step('calendar', 'Days to include',
-                 dateRangeInput('dates', NULL, start = Sys.Date() - 3, end = Sys.Date(), width = '100%'),
-                 div(class = 'data-box', uiOutput('sync_status'),
-                     actionButton('sync_now', 'Check for new data', class = 'btn btn-default', width = '100%',
-                                  icon = icon('rotate'), style = 'margin-top: 6px;'))),
-            step('magnifying-glass', 'Find missed areas',
-                 p(class = 'hint', 'Squares (100 m) where children live that no vaccination team passed.'),
-                 actionButton('run', 'Find missed areas', class = 'btn btn-primary', width = '100%', icon = icon('magnifying-glass'))),
-            step('paintbrush', 'Check and adjust',
-                 p(class = 'hint', 'With the brush above the map, add squares the teams missed, or remove ones no one should ',
-                   'go back to (a market, a compound with no children). Do this before splitting.')),
-            step('scissors', 'Split into missed places',
-                 p(class = 'hint', 'Groups the squares into places a team can walk, each with a description and its team.'),
-                 shinyjs::disabled(actionButton('split', 'Split into missed places', class = 'btn btn-primary', width = '100%',
-                                                icon = icon('scissors')))),
-            step('check', 'Check, then save',
-                 p(class = 'hint', 'Look over the places on the map and in the list, then save them so they can be sent.'),
-                 shinyjs::disabled(actionButton('save_run', 'Save and check supervisors', class = 'btn btn-success',
-                                                width = '100%', icon = icon('arrow-right'))))
-          ),
-          uiOutput('an_summary'),
-          div(class = 'track-bar',
-              div(style = 'display: flex; align-items: center; gap: 6px;', tags$b('Health area:'),
-                  selectInput('ha_filter', NULL, choices = c('All health areas' = 'all'), width = '240px')),
-              checkboxInput('trk_show', 'Show team GPS tracks', value = FALSE),
-              checkboxInput('u5_show', 'Show where children live (WorldPop under 5)', value = FALSE),
-              shinyjs::hidden(div(id = 'brush_box', style = 'display: flex; align-items: center; gap: 6px;', tags$b('Brush:'),
-                  radioButtons('brush', NULL, inline = TRUE, selected = 'off',
-                               choices = c('Off – move the map' = 'off', 'Add squares' = 'add', 'Remove squares' = 'remove')),
-                  div(class = 'brush-size', span('Size'),
-                      sliderInput('brush_m', NULL, min = 100, max = 1000, step = 100, value = 100, ticks = FALSE,
-                                  post = ' m', width = '130px'))))),
-          uiOutput('brush_hint'),
-          leafletOutput('an_map', height = '60vh'),
-          div(style = 'height: 12px;'),
-          div(class = 'rightbar-title', 'Missed places (click one to see it on the map)'),
-          uiOutput('list_hint'),
-          DTOutput('an_places')
-        )),
-
-        tabPanel('Check supervisors', value = 'supervisors', tab_layout(
-          sidebar = tagList(
-            step('user-check', 'One supervisor per health area',
-                 p(class = 'hint', 'Type each supervisor\'s name and WhatsApp number in the table. Changes save by themselves.'),
+            step('map', 'District', selectInput('district_rec', NULL, choices = NULL, width = '100%')),
+            step('user-check', 'Who gets the district message',
+                 p(class = 'hint', 'Each one gets the district\'s message, with a map link for every health area, to forward to ',
+                   'the health area supervisors. Add people (Type Person, with their WhatsApp number) and/or the district\'s ',
+                   'WhatsApp group (Type Group, with the group\'s name). Right-click a row to add or delete rows. Changes save by themselves.'),
                  uiOutput('sup_copy_ui'),
                  actionButton('sup_continue', 'Continue to Send', class = 'btn btn-success', width = '100%', icon = icon('arrow-right'))),
             more('Fill in with Excel instead',
-                 p(class = 'hint', 'Download this district\'s health areas, add each supervisor\'s name and phone, then upload it.'),
+                 p(class = 'hint', 'Download this district\'s list, fill in each row (type Person or Group, name, WhatsApp number), then upload it.'),
                  downloadButton('sup_template', 'Download template', class = 'btn btn-default btn-sm', style = 'width: 100%;'),
                  div(style = 'height: 6px;'),
                  fileInput('sup_upload', NULL, accept = c('.xlsx', '.xls', '.csv'), width = '100%', buttonLabel = 'Upload...'))
@@ -289,32 +237,20 @@ admin_ui <- function() {
           rHandsontableOutput('sup_table')
         )),
 
-        tabPanel('Send to supervisors', value = 'send', tab_layout(
+        tabPanel('Send', value = 'send', tab_layout(
           sidebar = tagList(
-            step('list', 'Missed places list',
+            step('map', 'District', selectInput('district_send', NULL, choices = NULL, width = '100%')),
+            step('globe', 'Coverage from GTS',
+                 div(class = 'data-box', uiOutput('gts_status')),
+                 actionButton('gts_fetch', 'Get latest coverage', class = 'btn btn-primary', width = '100%', icon = icon('rotate')),
+                 div(style = 'height: 8px;'),
                  uiOutput('send_run_info'),
-                 more('Send an earlier list', selectInput('send_run', NULL, choices = NULL, width = '100%'))),
-            step('envelope', 'Each WhatsApp message includes',
-                 div(class = 'mini-label', 'Missed places, with directions'),
-                 radioButtons('msg_list', NULL, inline = TRUE, selected = 'all', choices = c('All' = 'all', 'Top 5' = 'top5', 'None' = 'none')),
-                 checkboxInput('msg_app', 'Link to the supervisor app (to send each team its places)', value = TRUE),
-                 checkboxInput('msg_mymaps', 'Link to a Google My Maps map', value = FALSE),
-                 checkboxInput('msg_pdf', 'Link to download the map (PDF)', value = FALSE),
-                 checkboxInput('msg_attach', 'Map to attach manually (PDF)', value = FALSE),
-                 # The same maps for both: one set of map options
-                 conditionalPanel("input.msg_pdf || input.msg_attach",
-                   div(style = 'display: flex; gap: 6px;',
-                       div(style = 'flex: 1;', selectInput('map_size', NULL, c('A4', 'A3', 'A2', 'A1', 'A0'), selected = 'A3', width = '100%')),
-                       div(style = 'flex: 1;', selectInput('map_base', NULL, c('Satellite' = 'satellite', 'Street map' = 'osm'), width = '100%'))),
-                   checkboxInput('map_tracks', 'Include team GPS tracks', value = FALSE),
-                   actionButton('make_maps', 'Generate maps', icon = icon('map'), class = 'btn btn-primary btn-sm', style = 'width: 100%;'),
-                   uiOutput('pdf_status'),
-                   conditionalPanel("input.msg_attach",
-                     downloadButton('pdf_zip', 'Download the maps (zip)', class = 'btn btn-default btn-sm', style = 'width: 100%;')))),
-            # Less used: at the bottom, folded away
-            tags$hr(style = 'margin: 18px 0 8px;'),
-            more('Export files (shapefile)',
-                 downloadButton('exp_shp', 'Shapefile of the district (zip)', class = 'btn btn-default btn-sm', style = 'width: 100%;'))
+                 more('Send an earlier one', selectInput('send_run', NULL, choices = NULL, width = '100%'))),
+            step('envelope', 'Each WhatsApp message',
+                 p(class = 'hint', 'Lists every health area of the district with its geo coverage (from GTS) and a link to its ',
+                   'GTS map: team tracks, and the areas visited and not visited so far.'),
+                 div(class = 'mini-label', 'Language'),
+                 radioButtons('send_lang', NULL, inline = TRUE, choices = MSG_LANGS, selected = 'en'))
           ),
           # One table, one row per health area, and the selected row's message on the right
           fluidRow(
@@ -323,6 +259,9 @@ admin_ui <- function() {
                    DTOutput('send_table')),
             column(4, div(class = 'msg-panel', uiOutput('send_preview'))))
         )),
+
+        # Daily team checks per health area (R/ui_analytics.R)
+        analytics_tab(tab_layout, step, more),
 
         # Admins only (the header button is shown, and every action checked
         # on the server, only for role = admin)
@@ -358,11 +297,12 @@ admin_server <- function(input, output, session, auth) {
   user <- reactive(auth$username %||% 'unknown')
   output$who <- renderUI(div(class = 'nav-user-av', title = auth$display_name %||% user(), toupper(substr(user(), 1, 2))))
 
-  if (is.null(adj_pool) || is.null(vb_pool) || is.null(u5_rast)) {
+  no_gts <- !nzchar(Sys.getenv('GTS_USER')) || !nzchar(Sys.getenv('GTS_PASSWORD'))
+  if (is.null(adj_pool) || is.null(vb_pool) || no_gts) {
     showModal(modalDialog(title = 'Setup incomplete', easyClose = TRUE,
       tags$ul(if (is.null(adj_pool)) tags$li('Health area planning database not reachable (ADJ_DB_* in .env).'),
               if (is.null(vb_pool)) tags$li('Vaccine Buddy database not reachable (VB_DB_* in .env; run scripts/create_db.R).'),
-              if (is.null(u5_rast)) tags$li(sprintf('WorldPop raster not found at %s.', WORLDPOP_FILE)))))
+              if (no_gts) tags$li('No GTS login (GTS_USER / GTS_PASSWORD in .env).'))))
   }
 
   # Analysis settings (changed on the Admin page)
@@ -375,7 +315,12 @@ admin_server <- function(input, output, session, auth) {
   # -- else the newest campaign from its start date
   campaigns <- tryCatch(adj_get_campaigns(), error = function(e) data.frame(campaign_id = integer(0), campaign_name = character(0), start_date = as.Date(character(0))))
   last_view <- vb_get_last_view(isolate(user()))
-  resume_cid <- if (isTRUE(last_view$campaign_id %in% campaigns$campaign_id)) last_view$campaign_id else NULL
+  # Opens on the newest campaign linked to a GTS round (rounds.csv; now SIA
+  # 2026 Round 1), whatever the user last had; their district and days come
+  # back if it's the campaign they were on.
+  gts_cid <- campaigns$campaign_id[vapply(campaigns$campaign_id, function(id) !is.null(gts_round_for(id)), logical(1))]
+  resume_cid <- if (length(gts_cid)) gts_cid[1] else if (isTRUE(last_view$campaign_id %in% campaigns$campaign_id)) last_view$campaign_id else NULL
+  if (!identical(as.integer(resume_cid), as.integer(last_view$campaign_id))) last_view$date_from <- last_view$date_to <- NA
   updateSelectInput(session, 'campaign', choices = setNames(campaigns$campaign_id, campaigns$campaign_name), selected = resume_cid)
   last_district <- last_view$district_name
   # the days, used once: when that campaign first opens
@@ -389,27 +334,41 @@ admin_server <- function(input, output, session, auth) {
     withProgress(message = 'Loading health areas...', adj_load_campaign_cached(cid))
   })
 
-  # The campaign's districts: with published health areas, or (from their
-  # boundary) without
-  observeEvent(areas(), {
-    a <- areas()
-    d <- base::sort(base::unique(c(a$health_areas$district_name, a$districts$district_name)))
-    keep <- isolate(input$district)
-    sel <- if (isTRUE(keep %in% d)) keep else if (isTRUE(last_district %in% d)) last_district else NULL
-    updateSelectInput(session, 'district', choices = if (length(d)) d else c('No districts' = ''), selected = sel)
+  # The district: chosen on the Recipients or Send page (one picker on each,
+  # kept the same); Analytics has its own drill-down
+  dist_rv <- reactiveVal(NULL)
+  for (id in DISTRICT_INPUTS) local({
+    me <- id
+    observeEvent(input[[me]], {
+      v <- input[[me]]; req(nzchar(v))
+      if (!identical(v, dist_rv())) dist_rv(v)
+      for (o in setdiff(DISTRICT_INPUTS, me)) if (!identical(input[[o]], v)) updateSelectInput(session, o, selected = v)
+    })
+  })
+
+  # The campaign's districts: those of its GTS targeted areas, else (not
+  # linked to GTS) those with published health areas or a boundary
+  observeEvent(list(areas(), gts()), {
+    a <- areas(); g <- gts()
+    d <- if (!is.null(g)) base::sort(base::unique(g$grid$district))
+         else base::sort(base::unique(c(a$health_areas$district_name, a$districts$district_name)))
+    keep <- isolate(dist_rv())
+    sel <- if (isTRUE(keep %in% d)) keep else if (isTRUE(last_district %in% d)) last_district else if (length(d)) d[1] else NULL
+    for (id in DISTRICT_INPUTS) updateSelectInput(session, id, choices = if (length(d)) d else c('No districts' = ''), selected = sel)
+    dist_rv(sel)
     sd <- campaigns$start_date[campaigns$campaign_id == campaign_id()]
     if (!is.null(view_dates) && identical(campaign_id(), as.integer(resume_cid))) {
       updateDateRangeInput(session, 'dates', start = view_dates[1], end = view_dates[2])
       view_dates <<- NULL
     } else if (length(sd) && !is.na(sd)) updateDateRangeInput(session, 'dates', start = as.Date(sd), end = max(as.Date(sd), Sys.Date()))
   })
-  district <- reactive({ req(input$district); input$district })
+  district <- reactive({ req(dist_rv()); dist_rv() })
 
   # Saved a moment after any of them changes
   view_now <- debounce(reactive(list(campaign_id(), district(), input$dates)), 1000)
   observeEvent(view_now(), {
-    v <- view_now(); req(length(v[[3]]) == 2, !anyNA(v[[3]]))
-    vb_set_last_view(user(), v[[1]], v[[2]], v[[3]][1], v[[3]][2])
+    v <- view_now(); dts <- if (length(v[[3]]) == 2) v[[3]] else as.Date(c(NA, NA))
+    vb_set_last_view(user(), v[[1]], v[[2]], dts[1], dts[2])
   })
 
   # This district's slice of every layer
@@ -421,107 +380,55 @@ admin_server <- function(input, output, session, auth) {
   # from the team names in the GPS data instead
   no_map <- reactive({ h <- areas_d()$health_areas; is.null(h) || nrow(h) == 0 })
 
-  # --- Vaccine Buddy data: status + on-demand update ------------------------------
-  # The app never pulls from ODK itself. Data is updated on the VM hourly,
-  # and "Check for new data" only files a request that the VM's
-  # every-minute job picks up (scripts/sync_odk.R --if-requested). While a
-  # request is open the button is disabled and the status refreshes every
-  # 15 s; repeated clicks (or other users) don't queue more requests.
-  sync_changed <- reactiveVal(0)
-  sync_state <- reactive({
-    sync_changed()
-    st <- tryCatch(vb_sync_status(), error = function(e) list(error = conditionMessage(e)))
-    invalidateLater(if (is.null(st$error) && nrow(st$pending)) 15000 else 60000)
-    st
+  # --- GTS round and targeted areas ------------------------------------------------
+  # The campaign's GTS tracking round and the grid uploaded to it
+  # (data/gts_grids/rounds.csv); NULL if the campaign isn't linked to one.
+  gts <- reactive({
+    r <- gts_round_for(campaign_id())
+    if (is.null(r)) return(NULL)
+    r$grid <- tryCatch(withProgress(message = 'Loading GTS targeted areas...', gts_grid(r$grid_file)),
+                       error = function(e) { showNotification(conditionMessage(e), type = 'error', duration = NULL); NULL })
+    if (is.null(r$grid)) NULL else r
   })
+  # This district's targeted areas
+  cells_d <- reactive({ g <- gts(); req(g); g$grid[g$grid$district == district(), ] })
 
-  observe({
-    st <- sync_state()
-    shinyjs::toggleState('sync_now', is.null(st$error) && nrow(st$pending) == 0)
-  })
-
-  output$sync_status <- renderUI({
-    st <- sync_state()
-    small <- function(...) div(style = 'font-size: 11px; color: #475569;', ...)
-    if (!is.null(st$error)) return(div(style = 'font-size: 11px; color: #dc2626;', 'Could not read the data status: ', st$error))
-    hm <- function(t) format(lubridate::with_tz(t, ODK_TZ), '%H:%M')
-    ago <- function(t) { m <- round(as.numeric(difftime(Sys.time(), t, units = 'mins')))
-                         if (m < 60) sprintf('%d min ago', m) else if (m < 48 * 60) sprintf('%.0f hours ago', m / 60) else sprintf('%.0f days ago', m / 1440) }
-    pend <- st$pending
-    tagList(
-      if (st$n_rows == 0) small(tags$b('No team GPS data stored yet.'))
-      else small('Team GPS data up to ', tags$b(format(lubridate::with_tz(st$latest_ts, ODK_TZ), '%d %b %H:%M'))),
-      if (nrow(pend) && is.na(pend$picked_at[1]))
-        div(style = 'font-size: 11px; color: #0f766e;', icon('clock'), sprintf(' Update requested at %s – starting within a minute...', hm(pend$requested_at[1])))
-      else if (nrow(pend))
-        div(style = 'font-size: 11px; color: #0f766e;', icon('rotate', class = 'fa-spin'), sprintf(' Updating since %s...', hm(pend$picked_at[1])))
-      else if (nrow(st$last_ok)) small(sprintf('Last updated %s', ago(st$last_ok$finished_at[1]))),
-      if (!nrow(pend) && nrow(st$last_err)) div(style = 'font-size: 11px; color: #dc2626;', 'Last update failed: ', st$last_err$message[1]))
-  })
-
-  observeEvent(input$sync_now, {
-    shinyjs::disable('sync_now')
-    r <- tryCatch(vb_request_sync(user()), error = function(e) 'error')
-    stale <- tryCatch(vb_last_request_stale(), error = function(e) FALSE)
-    showNotification(switch(r,
-      requested = 'Update requested. New data usually arrives within a few minutes – you can keep working.',
-      already   = 'An update is already on its way.',
-      'Could not request an update.'), type = if (r == 'error') 'error' else 'message', duration = 6)
-    if (stale) showNotification('The last request was never picked up – the update job on the server may not be running.',
-                                type = 'warning', duration = 10)
-    sync_changed(sync_changed() + 1)
-  })
-
-  # A finished update brings new data: tell the user once
-  last_done <- reactiveVal(NULL)
-  observe({
-    st <- sync_state(); req(is.null(st$error), nrow(st$last_ok))
-    t <- st$last_ok$finished_at[1]
-    if (!is.null(last_done()) && t > last_done())
-      showNotification('Team GPS data updated. Click "Find missed places" to use it.', type = 'message', duration = 8)
-    last_done(t)
+  output$gts_status <- renderUI({
+    g <- gts()
+    if (is.null(g)) return(div(style = 'font-size: 11px; color: #b45309;',
+      'This campaign is not linked to a GTS tracking round (data/gts_grids/rounds.csv), so it can\'t be searched.'))
+    n <- sum(g$grid$district == (dist_rv() %||% ''))
+    div(style = 'font-size: 11px; color: #475569;',
+        'GTS tracking round ', tags$b(g$round_id), ': coverage is read from GTS when you click Get latest coverage. ',
+        if (n) sprintf('%s targeted areas in %s.', format(n, big.mark = ','), dist_rv())
+        else span(style = 'color: #b45309;', sprintf('No GTS targeted areas in %s.', dist_rv() %||% 'this district')))
   })
 
   # --- 1. Find missed places ------------------------------------------------------------
-  # In three steps on one map: find the missed squares (shown as one red
-  # layer); paint squares on or off by hand; split them into missed places
-  # (split_places()) to check and save. One way only: once split, the
-  # squares can only change by finding missed areas again.
+  # Find the GTS targeted areas with no valid team GPS point (R/gts.R),
+  # paint cells missed or not by hand, then save. Every missed cell is a
+  # missed place (no grouping); health areas with no valid team GPS at all
+  # are left out (no one carried a Vaccine Buddy there).
   #
-  # analysis(): params, clean (GPS), areas, no_map, dates, campaign_id,
-  # district, ctx (the district's grid and what split_places() needs),
-  # found_missed / coverage0 (as found), missed (cell numbers now),
-  # painted (cells painted in by hand), result (places -- NULL until split
-  # -- and coverage, as vb_save_run() takes them).
+  # analysis(): source ('gts'), params, round_id, campaign_id, district,
+  # date_from / date_to, cells (the district's grid cells), pts (GTS points
+  # around the district), trk (pts as tracks), report, coverage (per health
+  # area), found_missed (as found), missed (tgt_ids now).
   analysis <- reactiveVal(NULL)
   saved_run <- reactiveVal(NULL)        # run_id once these places are saved
-  excluded <- reactiveVal(integer(0))   # step 5: places (indexes into an$result$places) left out
-  split_id <- reactiveVal(0)            # bumped by each split (or resume): a new list
-  found <- reactiveVal(0)               # bumped by each new search (not by edits)
-  split_done <- reactive(!is.null(analysis()$result$places))
+  found <- reactiveVal(0)             # bumped by each new search (not by edits)
 
-  # Missed places stay the top map layer, so they can always be hovered and
+  # Missed cells stay the top map layer, so they can always be hovered and
   # clicked: after anything else is drawn (the map's own updates go first)
   places_to_front <- function() session$onFlushed(function() session$sendCustomMessage('places_front', list()), once = TRUE)
 
   # --- Saved automatically, picked up again ---------------------------------
   # Each search is saved once (work_sessions.base), and what's changed since
-  # -- squares painted on or off, the places split, the list saved, the tab
-  # -- a moment after each change (edits). Opening a campaign + district this
-  # user worked on brings it all back.
-  pack_base <- function(an) {
-    an$result <- NULL; an$missed <- NULL; an$painted <- NULL
-    # terra objects don't survive saving as they are; the GPS is already in an$clean
-    an$ctx$grid <- terra::wrap(an$ctx$grid); an$ctx$pings <- NULL
-    an
-  }
-  unpack_base <- function(an) {
-    an$ctx$grid <- terra::unwrap(an$ctx$grid); an$ctx$pings <- an$clean$pings
-    an
-  }
+  # -- cells painted, the list saved, the tab -- a moment after each change
+  # (edits). Opening a campaign + district this user worked on brings it back.
   work_edits <- reactive({
     an <- analysis(); req(an)
-    list(missed = an$missed, painted = an$painted, result = an$result, saved_run = saved_run(), tab = input$main_tabs)
+    list(missed = an$missed, saved_run = saved_run(), tab = input$main_tabs)
   })
   work_edits_later <- debounce(work_edits, 1500)
   observeEvent(work_edits_later(), {
@@ -534,16 +441,14 @@ admin_server <- function(input, output, session, auth) {
   observeEvent(list(campaign_id(), district()), {
     analysis(NULL); saved_run(NULL)
     w <- tryCatch(vb_load_work(user(), campaign_id(), district()), error = function(e) { message('[resume] ', conditionMessage(e)); NULL })
-    if (!is.null(w$base$ctx)) {   # (work saved by an older version of the app has no ctx: not resumed)
-      an <- unpack_base(w$base); e <- w$edits
-      an$missed <- if (!is.null(e)) e$missed else an$found_missed
-      an$painted <- e$painted %||% numeric(0)
-      an$result <- e$result %||% list(places = NULL, coverage = an$coverage0)
+    if (identical(w$base$source, 'gts')) {   # (work saved by the older 100 m analysis is not resumed)
+      an <- w$base; e <- w$edits
+      an$missed <- if (!is.null(e$missed)) e$missed else an$found_missed
       analysis(an); saved_run(e$saved_run)
       found(found() + 1)
       # its days -- except at sign-in, where the days the user last chose stay
       if (!first_open) updateDateRangeInput(session, 'dates', start = as.Date(an$date_from), end = as.Date(an$date_to))
-      if (first_open && !is.null(e$tab)) updateTabsetPanel(session, 'main_tabs', selected = e$tab)
+      if (first_open && isTRUE(e$tab %in% c('supervisors', 'send'))) updateTabsetPanel(session, 'main_tabs', selected = e$tab)
       showNotification(sprintf('Picked up where you left off (saved %s).', format(lubridate::with_tz(w$updated_at, ODK_TZ), '%d %b %H:%M')),
                        type = 'message', duration = 5)
     }
@@ -551,55 +456,52 @@ admin_server <- function(input, output, session, auth) {
   })
   observe({
     an <- analysis()
-    # One way through: find -> adjust (brush) -> split -> check and save.
-    # Once split, the squares can only change by finding missed areas again.
-    shinyjs::toggle('brush_box', condition = !is.null(an) && !split_done())
-    shinyjs::toggleState('split', !is.null(an) && !split_done() && length(an$missed) > 0)
-    shinyjs::toggleState('save_run', split_done())
+    shinyjs::toggle('brush_box', condition = !is.null(an))
+    shinyjs::toggleState('save_run', !is.null(an))
   })
 
-  # Step 1: the missed squares
+  # Find: the targeted areas no team visited (GTS's rule, R/gts.R)
   observeEvent(input$run, {
-    req(input$dates, u5_rast)
-    a <- areas_d(); p <- params(); nm <- no_map()
-    if (nm && (is.null(a$districts) || nrow(a$districts) == 0))
-      return(showNotification('No boundary found for this district, so it can\'t be searched.', type = 'warning'))
-    bb <- sf::st_bbox(if (nm) a$districts else a$health_areas)
+    req(input$dates)
+    g <- gts()
+    if (is.null(g)) return(showNotification('This campaign is not linked to a GTS tracking round, so it can\'t be searched.', type = 'warning'))
+    cells <- cells_d()
+    if (nrow(cells) == 0) return(showNotification(sprintf('There are no GTS targeted areas in %s.', district()), type = 'warning'))
     withProgress(message = 'Finding missed areas', value = 0, {
       tryCatch({
-        setProgress(0.1, detail = 'Loading team GPS data')
-        rows <- vb_load_entries(input$dates[1], input$dates[2], bb)
-        if (nrow(rows) == 0) stop('No team GPS data for this district on these days. Check the dates, or click "Check for new data".')
-        # Ignored teams, teams in no health area, health areas set by an admin
-        p <- apply_team_roles(p, team_roles(rows$team_name, tryCatch(vb_get_team_roles(campaign_id()), error = function(e) NULL)))
-        cl <- clean_pings(rows, p)
-        if (nm) {
-          setProgress(0.2, detail = 'Working out health areas from the team names')
-          a$health_areas <- infer_health_areas(a$districts, cl$pings, p)
-          if (is.null(a$health_areas))
-            stop('No vaccination team GPS data inside this district on these days. Check the dates, or click "Check for new data".')
-        }
-        setProgress(0.3, detail = 'Comparing team tracks with where children live')
-        names_df <- tryCatch(vb_load_place_names(bb), error = function(e) NULL)
-        res <- run_analysis(a, cl$pings, p, u5_rast, place_names = names_df)
-        d <- district()
-        an <- list(params = p, clean = cl, areas = a, no_map = nm, date_from = input$dates[1], date_to = input$dates[2],
-                   campaign_id = campaign_id(), district = d, ctx = res$ctx[[d]],
-                   found_missed = res$missed[[d]], coverage0 = res$coverage[[d]],
-                   missed = res$missed[[d]], painted = numeric(0), result = list(places = NULL, coverage = res$coverage[[d]]))
+        pts <- gts_points(g$round_id, input$dates[1], input$dates[2], progress = function(i, n, day)
+          setProgress(0.05 + 0.8 * (i - 1) / n, detail = sprintf('Loading team GPS: %s', format(day, '%d %b'))))
+        if (nrow(pts) == 0) stop('GTS has no team GPS for these days. Check the dates.')
+        # Ignored teams (Admin > Teams, e.g. FETP monitors)
+        p <- apply_team_roles(params(), team_roles(pts$team_name, tryCatch(vb_get_team_roles(campaign_id()), error = function(e) NULL)))
+        # The district's points: in its cells, or nearby (for the tracks)
+        bb <- sf::st_bbox(cells); pad <- 0.01
+        pts <- pts[pts$tgt_id %in% cells$tgt_id | (!is.na(pts$lon) & !is.na(pts$lat) &
+                     pts$lon >= bb[['xmin']] - pad & pts$lon <= bb[['xmax']] + pad & pts$lat >= bb[['ymin']] - pad & pts$lat <= bb[['ymax']] + pad), ]
+        setProgress(0.9, detail = 'Finding cells with no valid GPS point')
+        f <- gts_find_missed(cells, pts, p$ignore_teams)
+        if (!any(f$coverage$has_data))
+          stop(sprintf('No valid team GPS points in %s on these days. Check the dates.', district()))
+        # Only health areas where teams carried Vaccine Buddies
+        with_data <- f$coverage$health_area[f$coverage$has_data]
+        missed <- f$missed[cells$health_area[match(f$missed, cells$tgt_id)] %in% with_data]
+        an <- list(source = 'gts', params = p, round_id = g$round_id, campaign_id = campaign_id(), district = district(),
+                   date_from = input$dates[1], date_to = input$dates[2], cells = cells, pts = pts,
+                   trk = gts_track_points(pts[!pts$team_name %in% p$ignore_teams, ]),
+                   report = f$report, coverage = f$coverage, found_missed = missed, missed = missed)
         analysis(an); saved_run(NULL)
         found(found() + 1)
         # Saved straight away, replacing this user's earlier work here
         setProgress(0.95, detail = 'Saving')
-        tryCatch(vb_save_work(user(), an$campaign_id, d, base = pack_base(an),
-                              edits = list(missed = an$missed, painted = an$painted, result = an$result, saved_run = NULL, tab = 'find')),
+        tryCatch(vb_save_work(user(), an$campaign_id, an$district, base = an,
+                              edits = list(missed = an$missed, saved_run = NULL, tab = 'find')),
                  error = function(e) message('[autosave] ', conditionMessage(e)))
       }, error = function(e) showNotification(conditionMessage(e), type = 'error', duration = NULL))
     })
   })
 
   # Health area filter follows the analysed health areas
-  observeEvent(list(found(), input$district), {
+  observeEvent(list(found(), dist_rv()), {
     updateSelectInput(session, 'ha_filter', selected = 'all',
                       choices = c('All health areas' = 'all', if (!is.null(analysis())) ha_names()))
   })
@@ -607,114 +509,93 @@ admin_server <- function(input, output, session, auth) {
   output$an_summary <- renderUI({
     an <- analysis()
     if (is.null(an)) return(p(class = 'summary', style = 'color: #64748b;',
-                              'Choose the days on the left, then click ', tags$b('Find missed areas'), '.',
-                              if (isTRUE(no_map())) span(class = 'muted', sprintf(
-                                'No health areas are drawn for %s in this campaign, so they will be taken from the team names in the GPS data.',
-                                input$district))))
-    pl <- an$result$places
-    ha <- an$result$coverage[an$result$coverage$team_area == '', ]
-    no_data <- sort(ha$health_area[!ha$has_data])
-    kids <- sum(an$ctx$cells$u5_pop[an$ctx$cells$cell %in% an$missed])
+                              'Choose the days on the left, then click ', tags$b('Find missed areas'), '.'))
+    cov <- an$coverage
+    no_data <- base::sort(cov$health_area[!cov$has_data])
+    m <- an$cells[an$cells$tgt_id %in% an$missed, ]
     p(class = 'summary',
-      if (length(an$missed) == 0) tagList(tags$b('No missed areas'), sprintf(' in %s.', an$district))
-      else if (is.null(pl)) tagList(tags$b(sprintf('%s missed %s', format(length(an$missed), big.mark = ','), if (length(an$missed) == 1) 'square' else 'squares')),
-                                    sprintf(' (100 m) in %s, with about %s children under 5.', an$district, .fmt_n(kids)),
-                                    span(class = 'muted', 'Check them on the map and paint squares on or off with the brush, then split them into missed places.'))
-      else tagList(tags$b(sprintf('%d missed %s', nrow(pl), if (nrow(pl) == 1) 'place' else 'places')),
-                   sprintf(' in %s, with about %s children under 5.', an$district, .fmt_n(sum(pl$u5_pop))),
-                   span(class = 'muted', 'Check them, then save. To change the squares, find missed areas again.')),
-      if (an$no_map) span(class = 'muted', sprintf(
-        'No health areas are drawn for %s, so they were taken from the team names (e.g. ELDAS_HC_T2 is ELDAS HC). Missed areas were looked for within %s m of team tracks.',
-        an$district, format(an$params$no_map_reach_m, big.mark = ','))),
-      if (length(no_data)) span(class = 'muted', sprintf('No team GPS data for %d health %s, so %s skipped: %s.',
+      if (nrow(m) == 0) tagList(tags$b('No missed areas'), sprintf(' in %s.', an$district))
+      else tagList(tags$b(sprintf('%s missed %s', format(nrow(m), big.mark = ','), if (nrow(m) == 1) 'cell' else 'cells')),
+                   sprintf(' in %s, with about %s children under 5.', an$district, .fmt_n(sum(m$u5_pop)))),
+      span(class = 'muted', sprintf('GTS targeted areas with no valid team GPS point, %s to %s. Check them, paint cells on or off with the brush, then save.',
+                                    format(as.Date(an$date_from), '%d %b'), format(as.Date(an$date_to), '%d %b'))),
+      if (length(no_data)) span(class = 'muted', sprintf('No valid team GPS in %d health %s, so %s left out: %s.',
                                 length(no_data), if (length(no_data) == 1) 'area' else 'areas',
                                 if (length(no_data) == 1) 'it was' else 'they were', paste(no_data, collapse = ', '))))
   })
 
-  # Map: base layers per district; missed squares, places, tracks and
-  # highlights via proxy
+  # Map: base layers per district; the cells, tracks and highlights via proxy
   output$an_map <- renderLeaflet({
     a <- areas_d()
     m <- leaflet(options = leafletOptions(preferCanvas = TRUE)) |>
-      addMapPane('u5', zIndex = 250) |>   # WorldPop: above the basemap, below tracks and places
       # Same keyless basemaps as the adjuster (CARTO now needs an API key)
       addProviderTiles(providers$OpenStreetMap, group = 'OpenStreetMap') |>
       addProviderTiles(providers$Esri.WorldImagery, group = 'ESRI Satellite') |>
       addProviderTiles(providers$OpenTopoMap, group = 'Topo') |>
       addLayersControl(baseGroups = c('OpenStreetMap', 'ESRI Satellite', 'Topo'), options = layersControlOptions(collapsed = TRUE))
-    # Drawn health areas, or else just the district outline
-    outline <- if (!no_map()) a$health_areas else a$districts
+    cells <- tryCatch(cells_d(), error = function(e) NULL)
+    outline <- if (!no_map()) a$health_areas else if (!is.null(cells) && nrow(cells)) cells else a$districts
     if (!is.null(outline) && nrow(outline) > 0) {
       bb <- sf::st_bbox(outline)
       m <- m |> fitBounds(bb[['xmin']], bb[['ymin']], bb[['xmax']], bb[['ymax']])
-      m <- if (!no_map()) addPolygons(m, data = outline, color = '#0f172a', weight = 2, fill = FALSE, label = ~health_area)
-           else addPolygons(m, data = outline, color = '#64748b', weight = 2, dashArray = '6 4', fill = FALSE, label = ~district_name)
     }
+    # Team areas (thin teal lines), under the health areas (dark)
+    if (!is.null(a$team_areas) && nrow(a$team_areas) > 0)
+      m <- addPolylines(m, data = sf::st_cast(a$team_areas, 'MULTILINESTRING'), color = '#0d7b88', weight = 1, opacity = 0.8,
+                        label = ~sprintf('%s – %s', health_area, team_area))
+    if (!no_map()) m <- addPolygons(m, data = a$health_areas, color = '#0f172a', weight = 2, fill = FALSE, label = ~health_area)
     # Only this district's SIA coordination sites / facilities a health area
-    # is named after (all facilities still serve as landmarks in labels)
+    # is named after
     f <- a$facilities
     if (!is.null(f) && nrow(f) > 0)
       f <- f[f$polio_sia_coordination_site %in% 'Yes' | trimws(f$facility_name) %in% trimws(a$health_areas$health_area), ]
     m <- add_facilities(m, f, label_class = NULL)
-    # (the GPS tracks add their own legend entries when shown)
-    m |> addLegend('bottomright', colors = '#dc2626', labels = 'Missed', opacity = 1)
+    m |> addLegend('bottomright', colors = c(CELL_STYLE$missed$fillColor, CELL_STYLE$visited$fillColor, CELL_STYLE$off$color),
+                   labels = c('Missed', 'Visited (GTS)', 'Not visited, left out'), opacity = 1)
   })
 
-  # Before splitting: the missed squares, as one layer
+  # Every targeted area of the district, coloured missed / visited / left
+  # out; painting recolours cells in place (cell_style), so this redraws
+  # only for a new search or district.
+  cell_state <- function(an) {
+    visited <- an$cells$tgt_id %in% an$pts$tgt_id[an$pts$valid & !an$pts$team_name %in% an$params$ignore_teams]
+    ifelse(an$cells$tgt_id %in% an$missed, 'missed', ifelse(visited, 'visited', 'off'))
+  }
   observe({
-    an <- analysis()
-    proxy <- leafletProxy('an_map') |> clearGroup('missed')
-    req(an, !split_done())
-    lay <- missed_layer(an$ctx, an$missed)
-    if (is.null(lay)) return()
-    proxy |> addPolygons(data = lay, group = 'missed', color = '#7f1d1d', weight = 1, fillColor = '#dc2626', fillOpacity = 0.4,
-                         options = pathOptions(interactive = FALSE))
+    found(); areas_d()
+    an <- isolate(analysis())
+    proxy <- leafletProxy('an_map') |> clearGroup('cells')
+    req(an)
+    st <- cell_state(an)
+    hover <- lapply(sprintf('<b>%s</b><br>%s, cell %s<br>~%s children under 5', htmltools::htmlEscape(an$cells$health_area),
+                            htmltools::htmlEscape(an$cells$team_area), htmltools::htmlEscape(an$cells$cell_no), .fmt_n(an$cells$u5_pop)),
+                    htmltools::HTML)
+    for (k in names(CELL_STYLE)) {
+      i <- which(st == k); if (!length(i)) next
+      s <- CELL_STYLE[[k]]
+      proxy <- addPolygons(proxy, data = an$cells[i, ], layerId = an$cells$tgt_id[i], group = 'cells', label = hover[i],
+                           color = s$color, weight = s$weight, opacity = s$opacity, fillColor = s$fillColor, fillOpacity = s$fillOpacity)
+    }
+    places_to_front()
   })
 
-  # After splitting: the numbered places (hover for the details, click to
-  # find it in the list)
-  observe({
-    an <- analysis()
-    proxy <- leafletProxy('an_map') |> clearGroup('places') |> clearGroup('hl')
-    pl <- if (is.null(an)) NULL else an$result$places
-    if (is.null(pl) || nrow(pl) == 0) return()
-    ids <- paste0('p', seq_len(nrow(pl)))
-    badge <- as.character(pl$place_no)
-    hover <- lapply(sprintf('<b>#%d</b> &middot; %s<br>%s<br>Team that passed closest: %s<br>~%s children under 5',
-                            pl$place_no, htmltools::htmlEscape(pl$health_area), htmltools::htmlEscape(pl$label),
-                            htmltools::htmlEscape(.team_closest(pl)), .fmt_n(pl$u5_pop)), htmltools::HTML)
-    # While painting, places are click-through: nothing in the brush's way
-    inter <- !adding()
-    if (!inter) hover <- NULL
-    proxy |>
-      addPolygons(data = sf::st_sf(id = ids, geometry = pl$outline), layerId = ids, group = 'places',
-                  color = '#7f1d1d', weight = 1.5, fillColor = '#dc2626', fillOpacity = 0.35, label = hover,
-                  options = pathOptions(interactive = inter)) |>
-      addCircleMarkers(data = pl, lng = ~lon, lat = ~lat, layerId = ids, group = 'places', radius = 12,
-                       color = '#fff', weight = 2, fillColor = '#dc2626', fillOpacity = 1, label = hover,
-                       options = pathOptions(interactive = inter)) |>
-      addLabelOnlyMarkers(data = pl, lng = ~lon, lat = ~lat, group = 'places', label = badge,
-                          labelOptions = labelOptions(noHide = TRUE, direction = 'center', textOnly = TRUE,
-                                                      style = list(color = '#fff', `font-weight` = '700', `font-size` = '10px', `pointer-events` = 'none')))
-  })
-
-  # Team GPS tracks over all the analysed days, in blue. With a health area
-  # chosen, its own teams in orange (their whole track, inside and outside
-  # it), on top of every other team's.
+  # Team GPS tracks over the searched days, in cyan. With a health area
+  # chosen, the teams with valid GPS in it in magenta (their whole track),
+  # on top of every other team's.
   observe({
     an <- analysis()
     proxy <- leafletProxy('an_map') |> clearGroup('tracks') |> removeControl('trk_legend')
     req(an, isTRUE(input$trk_show))
-    pg <- an$clean$pings
-    if (nrow(pg) == 0) return()
+    pg <- an$trk
+    if (is.null(pg) || nrow(pg) == 0) return()
     if (nzchar(ha_sel())) {
-      cov <- an$result$coverage
-      teams <- trimws(strsplit(cov$teams[cov$team_area == '' & cov$health_area == ha_sel()][1] %||% '', ',')[[1]])
+      cov <- an$coverage
+      teams <- trimws(strsplit(cov$teams[cov$health_area == ha_sel()][1] %||% '', ',')[[1]])
       own <- pg$team_name %in% teams
       proxy <- add_tracks(proxy, pg[!own, ], an$params)
       proxy <- add_tracks(proxy, pg[own, ], an$params, line_color = TRACK_MINE_LINE, point_color = TRACK_MINE_POINT)
       proxy |> addLegend('bottomright', layerId = 'trk_legend', opacity = 1, colors = c(TRACK_POINT, TRACK_MINE_POINT),
-                         labels = c('Team GPS track (other health area teams)', 'Team GPS track (selected health area teams)'))
+                         labels = c('Team GPS track (other teams)', 'Team GPS track (teams with GPS in this health area)'))
     } else {
       proxy <- add_tracks(proxy, pg, an$params)
       proxy |> addLegend('bottomright', layerId = 'trk_legend', opacity = 1, colors = TRACK_POINT, labels = 'Team GPS track')
@@ -722,145 +603,85 @@ admin_server <- function(input, output, session, auth) {
     places_to_front()
   })
 
-  # WorldPop under-5 estimates for the district (each ~100 m square), on
-  # demand. Very large districts are coarsened so the image stays small.
-  u5_image <- reactive({
-    a <- areas_d(); req(u5_rast)
-    # The district boundary (else its drawn health areas)
-    outline <- if (!is.null(a$districts) && nrow(a$districts) > 0) a$districts else a$health_areas
-    req(outline, nrow(outline) > 0)
-    v <- terra::vect(outline)
-    x <- terra::crop(u5_rast, terra::ext(v) + 0.01, snap = 'out')
-    f <- ceiling(sqrt(terra::ncell(x) / 1e6))
-    if (f > 1) x <- terra::aggregate(x, fact = f, fun = 'mean', na.rm = TRUE)
-    x <- terra::mask(x, v, touches = TRUE)   # nothing outside the district
-    x[x < 1] <- NA   # under 1 child (not counted as populated): transparent
-    x
-  })
-  observe({
-    proxy <- leafletProxy('an_map') |> clearGroup('u5') |> removeControl('u5_legend')
-    req(isTRUE(input$u5_show))
-    x <- u5_image()
-    # Whole-number bands from 1, the last one ending at the district's
-    # highest square
-    top <- ceiling(terra::global(x, 'max', na.rm = TRUE)[1, 1])
-    req(is.finite(top))
-    bins <- c(1, 2, 5, 10, 20, 50, 100, 200, 500)
-    bins <- c(bins[bins < top], top)
-    if (length(bins) < 2) bins <- c(1, 2)
-    pal <- colorBin('viridis', domain = c(1, max(bins)), bins = bins, na.color = 'transparent', reverse = TRUE)   # purple (most) to yellow: apart from the red places
-    proxy |>
-      addRasterImage(x, colors = pal, opacity = 0.6, group = 'u5', method = 'ngb', options = gridOptions(pane = 'u5')) |>
-      addLegend('bottomleft', pal = pal, values = bins, title = 'Children under 5<br>per 100 m square',
-                labFormat = labelFormat(digits = 0, between = ' – '), layerId = 'u5_legend', opacity = 0.6)
-  })
-
-  # --- Step 2: paint missed squares on or off -------------------------------
-  # The brush (above the map) paints the analysis's own 100 m grid cells;
-  # each stroke updates the missed squares as soon as the mouse is let go.
-  # (only before splitting: the workflow runs one way -- find, adjust, split, save)
-  adding <- reactive(!is.null(analysis()) && !split_done() && isTRUE(input$brush %in% c('add', 'remove')))
-  observeEvent(list(found(), input$main_tabs, input$district), updateRadioButtons(session, 'brush', selected = 'off'))
-
-  # The district's analysis grid for the browser: its extent, and a local
-  # affine fit between its UTM metres and lon/lat (exact enough within a district)
-  paint_grid <- function(ctx) {
-    r <- ctx$grid; cs <- terra::res(r)[1]
-    # plain numbers: Shiny sends a named one (as terra's extent gives them)
-    # to the browser as an object, not a number
-    e <- unname(as.vector(terra::ext(r)))   # xmin, xmax, ymin, ymax
-    x0 <- (e[1] + e[2]) / 2; y0 <- (e[3] + e[4]) / 2
-    ll <- unname(sf::sf_project(paste0('EPSG:', ctx$epsg), 'EPSG:4326', rbind(c(x0, y0), c(x0 + 1000, y0), c(x0, y0 + 1000))))
-    a <- (ll[2, 1] - ll[1, 1]) / 1000; c <- (ll[2, 2] - ll[1, 2]) / 1000   # per metre east
-    b <- (ll[3, 1] - ll[1, 1]) / 1000; d <- (ll[3, 2] - ll[1, 2]) / 1000   # per metre north
-    det <- a * d - b * c
-    lapply(list(xmin = e[1], ymax = e[4], ncol = terra::ncol(r), nrow = terra::nrow(r), cs = cs,
-                x0 = x0, y0 = y0, lon0 = ll[1, 1], lat0 = ll[1, 2], a = a, b = b, c = c, d = d,
-                ia = d / det, ib = -b / det, ic = -c / det, id = a / det), function(v) unname(as.numeric(v)))
-  }
+  # --- Paint cells missed or not ---------------------------------------------
+  # The brush (above the map) paints over the targeted areas; each stroke
+  # changes the cells it touches as soon as the mouse is let go.
+  adding <- reactive(!is.null(analysis()) && isTRUE(input$brush %in% c('add', 'remove')))
+  observeEvent(list(found(), input$main_tabs, dist_rv()), updateRadioButtons(session, 'brush', selected = 'off'))
   observe({
     on <- adding()
     shinyjs::toggleClass('an_map', 'adding', condition = on)
-    ctx <- if (on) isolate(analysis())$ctx else NULL
-    session$sendCustomMessage('paint_mode', list(on = on, erase = identical(input$brush, 'remove'), size = input$brush_m %||% 100,
-                                                 grid = if (!is.null(ctx)) paint_grid(ctx)))
+    session$sendCustomMessage('paint_mode', list(on = on, erase = identical(input$brush, 'remove'), size = input$brush_m %||% 100))
   })
   output$brush_hint <- renderUI(if (adding()) div(class = 'add-hint', icon('paintbrush'),
-    if (identical(input$brush, 'remove')) ' Hold the left mouse button and paint over squares to remove them.'
-    else ' Hold the left mouse button and paint over squares that were missed.',
+    if (identical(input$brush, 'remove')) ' Hold the left mouse button and paint over cells to take them off the list.'
+    else ' Hold the left mouse button and paint over cells that were missed.',
     ' Drag with the right mouse button to move the map.'))
 
   observeEvent(input$paint_cells, {
     on.exit(session$sendCustomMessage('paint_mode', list(clear = TRUE)))
     an <- analysis(); req(an, adding())
-    painted <- intersect(as.numeric(unlist(input$paint_cells$cells)), an$ctx$cells$cell)   # inside the health areas
-    if (length(painted) == 0) return(showNotification('Paint inside a health area.', type = 'warning', duration = 3))
-    if (identical(input$brush, 'remove')) {
-      an$missed <- setdiff(an$missed, painted); an$painted <- setdiff(an$painted, painted)
-    } else {
-      new <- setdiff(painted, an$missed)
-      an$missed <- c(an$missed, new); an$painted <- base::union(an$painted, new)
-    }
+    xy <- do.call(rbind, lapply(input$paint_cells$path, function(p) as.numeric(unlist(p))))
+    req(is.matrix(xy), ncol(xy) == 2)
+    epsg <- .utm_epsg(xy[1, 1], xy[1, 2])
+    line <- if (nrow(xy) == 1) sf::st_point(xy[1, ]) else sf::st_linestring(xy)
+    stroke <- sf::st_buffer(sf::st_transform(sf::st_sfc(line, crs = 4326), epsg), as.numeric(input$paint_cells$radius %||% 50))
+    hit <- an$cells$tgt_id[lengths(sf::st_intersects(sf::st_transform(sf::st_geometry(an$cells), epsg), stroke)) > 0]
+    if (length(hit) == 0) return(showNotification('Paint over the targeted areas (grid cells).', type = 'warning', duration = 3))
+    remove <- identical(input$brush, 'remove')
+    changed <- if (remove) intersect(hit, an$missed) else setdiff(hit, an$missed)
+    if (length(changed) == 0) return()
+    an$missed <- if (remove) setdiff(an$missed, changed) else c(an$missed, changed)
     analysis(an); saved_run(NULL)
-  })
-
-  # --- Step 3: split into missed places --------------------------------------
-  observeEvent(input$split, {
-    an <- analysis(); req(an, !split_done())
-    updateRadioButtons(session, 'brush', selected = 'off')
-    sp <- withProgress(message = 'Splitting into missed places', value = 0.5,
-                       tryCatch(split_places(an$ctx, an$missed, an$painted, an$params),
-                                error = function(e) { showNotification(paste('Could not split them:', conditionMessage(e)), type = 'error'); NULL }))
-    req(sp)
-    if (is.null(sp$places)) return(showNotification('There are no missed squares to split.', type = 'warning'))
-    sp$places <- sp$places[order(sp$places$health_area, sp$places$place_no), ]
-    an$result <- sp
-    analysis(an); saved_run(NULL)
+    st <- cell_state(an)[match(changed, an$cells$tgt_id)]
+    for (k in base::unique(st))
+      session$sendCustomMessage('cell_style', list(missed = I(changed[st == k]), missed_style = CELL_STYLE[[k]]))
   })
 
   # Chosen health area, or '' for all
   ha_sel <- reactive({ h <- input$ha_filter %||% 'all'; if (identical(h, 'all')) '' else h })
 
   # Health area filter: zooms to the health area on the map (and outlines
-  # it, where it's drawn), and limits the list to its missed places
-  # (tracks above follow it too).
+  # it, where it's drawn), and limits the list to its missed cells (tracks
+  # above follow it too).
   observe({
-    a <- areas_d(); h <- ha_sel(); an <- isolate(analysis())   # not on every edit
+    a <- areas_d(); h <- ha_sel(); an <- isolate(analysis())
     proxy <- leafletProxy('an_map') |> clearGroup('ha_hl')
-    whole <- if (!no_map()) a$health_areas else a$districts
+    cells <- if (!is.null(an)) an$cells else tryCatch(cells_d(), error = function(e) NULL)
     if (!nzchar(h)) {   # back to all health areas: show the whole district again
+      whole <- if (!no_map()) a$health_areas else cells
       if (is.null(whole) || nrow(whole) == 0) return()
       bb <- sf::st_bbox(whole)
       return(proxy |> flyToBounds(bb[['xmin']], bb[['ymin']], bb[['xmax']], bb[['ymax']]))
     }
-    polys <- if (!is.null(an)) an$areas$health_areas else a$health_areas
-    poly <- if (is.null(polys)) NULL else polys[polys$health_area == h, ]
-    if (is.null(poly) || nrow(poly) == 0) return()
-    bb <- sf::st_bbox(poly)
-    # Health areas taken from team names aren't real boundaries: zoom only
-    if (!no_map())
-      proxy <- proxy |> addPolygons(data = poly, group = 'ha_hl', color = '#0d9488', weight = 4, fillColor = '#0d9488', fillOpacity = 0.06,
+    poly <- if (!no_map()) a$health_areas[a$health_areas$health_area == h, ]
+    if (!is.null(poly) && nrow(poly))
+      proxy <- proxy |> addPolygons(data = poly, group = 'ha_hl', color = '#0d9488', weight = 4, fill = FALSE,
                                     options = pathOptions(interactive = FALSE))
+    zoom_to <- if (!is.null(poly) && nrow(poly)) poly else if (!is.null(cells)) cells[cells$health_area == h, ]
+    if (is.null(zoom_to) || nrow(zoom_to) == 0) return()
+    bb <- sf::st_bbox(zoom_to)
     places_to_front()
     proxy |> flyToBounds(bb[['xmin']], bb[['ymin']], bb[['xmax']], bb[['ymax']])
   })
 
-  # Which places (indexes into an$result$places) the list shows
-  shown_idx <- reactive({
-    an <- analysis(); req(an, an$result$places)
+  # The missed cells the list shows (rows of an$cells), in grid order
+  shown <- reactive({
+    an <- analysis(); req(an)
+    i <- which(an$cells$tgt_id %in% an$missed)
     h <- ha_sel()
-    i <- seq_len(nrow(an$result$places))
-    if (nzchar(h)) i[an$result$places$health_area == h] else i
+    if (nzchar(h)) i <- i[an$cells$health_area[i] == h]
+    i[order(an$cells$health_area[i], an$cells$tgt_id[i])]
   })
 
-  # List <-> map: selecting a row outlines that place on the map; clicking
-  # a place on the map selects its row (switching the health area filter
-  # first if the place is in another health area).
+  # List <-> map: selecting a row outlines that cell on the map; clicking a
+  # missed cell on the map selects its row (switching the health area
+  # filter first if it's in another health area).
   observeEvent(input$an_places_rows_selected, {
     an <- analysis(); r <- input$an_places_rows_selected
     proxy <- leafletProxy('an_map') |> clearGroup('hl')
-    req(an, an$result$places, length(r) == 1)
-    o <- an$result$places$outline[shown_idx()[r]]
+    req(an, length(r) == 1)
+    o <- sf::st_geometry(an$cells)[shown()[r]]
     bb <- sf::st_bbox(sf::st_buffer(o, 0.003))
     proxy |>
       addPolygons(data = sf::st_sf(geometry = o), group = 'hl', color = '#facc15', weight = 5, fill = FALSE, opacity = 1,
@@ -869,47 +690,52 @@ admin_server <- function(input, output, session, auth) {
   }, ignoreNULL = FALSE)
 
   pending_select <- reactiveVal(NULL)
-  select_place <- function(i) {
-    session$onFlushed(function() DT::selectRows(DT::dataTableProxy('an_places'), match(i, isolate(shown_idx()))), once = TRUE)
-  }
-  map_click <- function(ev) {
-    if (isolate(adding()) || is.null(ev$id) || !startsWith(ev$id, 'p')) return()   # painting, not choosing
-    i <- as.integer(sub('p', '', ev$id))
-    if (i %in% isolate(shown_idx())) return(DT::selectRows(DT::dataTableProxy('an_places'), match(i, isolate(shown_idx()))))
+  observeEvent(input$an_map_shape_click, {
+    ev <- input$an_map_shape_click; an <- isolate(analysis())
+    if (isolate(adding()) || is.null(an) || is.null(ev$id) || !ev$id %in% an$missed) return()   # painting, or not a missed cell
+    i <- match(ev$id, an$cells$tgt_id)
+    if (i %in% isolate(shown())) return(DT::selectRows(DT::dataTableProxy('an_places'), match(i, isolate(shown()))))
     pending_select(i)
-    updateSelectInput(session, 'ha_filter', selected = isolate(analysis())$result$places$health_area[i])
-  }
-  observeEvent(shown_idx(), {
+    updateSelectInput(session, 'ha_filter', selected = an$cells$health_area[i])
+  })
+  observeEvent(shown(), {
     i <- pending_select()
-    if (!is.null(i) && i %in% shown_idx()) { select_place(i); pending_select(NULL) }
+    if (!is.null(i) && i %in% shown()) {
+      session$onFlushed(function() DT::selectRows(DT::dataTableProxy('an_places'), match(i, isolate(shown()))), once = TRUE)
+      pending_select(NULL)
+    }
   })
-  observeEvent(input$an_map_shape_click, map_click(input$an_map_shape_click))
-  observeEvent(input$an_map_marker_click, map_click(input$an_map_marker_click))
 
-  output$list_hint <- renderUI({
-    an <- analysis()
-    if (!is.null(an) && !split_done() && length(an$missed))
-      p(class = 'hint', 'The list of missed places appears here once you split the missed squares (step 4).')
-  })
   output$an_places <- renderDT({
-    an <- analysis(); req(an, an$result$places)
-    pl <- sf::st_drop_geometry(an$result$places)[shown_idx(), ]
-    tbl <- data.frame(`#` = pl$place_no, `Health area` = pl$health_area, Where = pl$label,
-                      `Team that passed closest` = .team_closest(pl),
-                      Children = ifelse(pl$u5_pop < 10, round(pl$u5_pop), signif(pl$u5_pop, 2)),   # shown as ~1,100
+    an <- analysis(); req(an)
+    c_ <- sf::st_drop_geometry(an$cells)[shown(), ]
+    tbl <- data.frame(`Health area` = c_$health_area, `Team area` = c_$team_area, Cell = c_$cell_no, `GTS ID` = c_$tgt_id,
+                      Children = ifelse(c_$u5_pop < 10, round(c_$u5_pop), signif(c_$u5_pop, 2)),   # shown as ~1,100
                       check.names = FALSE)
     datatable(tbl, rownames = FALSE, selection = 'single', options = DT_OPTS) |>
       formatCurrency('Children', currency = '~', digits = 0)
   })
 
+  # Landmarks for describing places: local place names, IDP sites, health facilities
+  district_landmarks <- function(bb) {
+    a <- areas_d()
+    lm <- .landmarks(a$facilities, a$idp)
+    local <- local_name_landmarks(tryCatch(vb_load_place_names(bb), error = function(e) NULL))
+    if (is.null(local)) lm else if (is.null(lm)) local else rbind(local, lm)
+  }
+
   observeEvent(input$save_run, {
-    an <- analysis()
-    req(an, split_done())
+    an <- analysis(); req(an)
     if (is.null(saved_run())) {
-      run_id <- tryCatch(
-        vb_save_run(an$campaign_id, campaign_name(), an$district, an$date_from, an$date_to, an$params, an$clean$report,
-                    an$clean$pings, an$result, user()),
-        error = function(e) { showNotification(paste('Could not save:', conditionMessage(e)), type = 'error', duration = NULL); NULL })
+      run_id <- withProgress(message = 'Saving the missed places', value = 0.5, tryCatch({
+        places <- gts_places(an$cells, an$missed, an$coverage, district_landmarks(sf::st_bbox(an$cells)), an$params,
+                             pts = an$pts, ignore = an$params$ignore_teams)
+        cov <- an$coverage
+        cov$n_places <- if (is.null(places)) 0L else as.integer(table(factor(places$health_area, levels = cov$health_area)))
+        vb_save_run(an$campaign_id, campaign_name(), an$district, an$date_from, an$date_to, an$params, an$report,
+                    data.frame(moving_fast = !an$pts$valid, device_id = an$pts$device_id),
+                    list(places = places, coverage = cov), user())
+      }, error = function(e) { showNotification(paste('Could not save:', conditionMessage(e)), type = 'error', duration = NULL); NULL }))
       req(run_id)
       saved_run(run_id)
       runs_changed(runs_changed() + 1)
@@ -929,83 +755,87 @@ admin_server <- function(input, output, session, auth) {
   # The district's health areas: drawn ones, or else the ones taken from
   # team names by the current (or the last saved) search
   ha_names <- reactive({
+    if (!is.null(gts())) return(base::sort(base::unique(cells_d()$health_area)))
     if (!no_map()) return(base::sort(base::unique(areas_d()$health_areas$health_area)))
     an <- analysis()
-    h <- if (!is.null(an)) an$result$coverage$health_area else {
+    h <- if (!is.null(an)) an$coverage$health_area else {
       r <- runs()
       if (is.null(r) || nrow(r) == 0) NULL else tryCatch(vb_get_coverage(r$run_id[1])$health_area_name, error = function(e) NULL)
     }
     base::sort(base::unique(h))
   })
 
-  # Just a name and phone for each health area: a table with one row per
-  # health area, loaded from the database and saved a moment after each
-  # edit (the rows that changed). Health areas left without them simply get
-  # no message.
+  # Who gets the district message: the district's people and/or its
+  # WhatsApp group, stored as supervisors with health area '' (the whole
+  # district); a group has phone 'group' (is_group()). One row each; rows
+  # can be added and deleted (right-click); saved a moment after each edit.
+  # The District column keeps an edit made just before a district change
+  # from landing on the new district.
+  SUP_COLS <- c('District', 'Type', 'Name', 'WhatsApp number')
   sup_load <- reactiveVal(0)   # bumped after copying or uploading: reload the table
   sup_stored <- reactive({
     sup_load()
-    h <- ha_names()
     s <- tryCatch(vb_get_supervisors(campaign_id(), district()), error = function(e) NULL)
-    i <- match(h, s$health_area_name)
-    data.frame(health_area_name = h, supervisor_name = ifelse(is.na(i), '', s$supervisor_name[i]),
-               phone = ifelse(is.na(i), '', s$phone[i]))
+    s <- if (is.null(s)) s else s[s$health_area_name == '', ]
+    d <- if (is.null(s) || nrow(s) == 0) data.frame(District = district(), Type = 'Person', Name = '', `WhatsApp number` = '', check.names = FALSE)
+         else data.frame(District = district(), Type = ifelse(is_group(s$phone), 'Group', 'Person'), Name = s$supervisor_name,
+                         `WhatsApp number` = ifelse(is_group(s$phone), '', s$phone), check.names = FALSE)
+    d[order(d$Type != 'Group', d$Name), ]
   })
-
   output$sup_table <- renderRHandsontable({
-    rhandsontable(sup_stored(), rowHeaders = NULL, stretchH = 'all', height = 500, contextMenu = FALSE,
-                  colHeaders = c('Health area', 'Supervisor', 'Phone')) |>
-      hot_col('Health area', readOnly = TRUE)
+    rhandsontable(sup_stored(), rowHeaders = NULL, stretchH = 'all', height = 400, contextMenu = TRUE) |>
+      hot_col('District', readOnly = TRUE) |>
+      hot_col('Type', type = 'dropdown', source = c('Person', 'Group'), strict = TRUE, allowInvalid = FALSE) |>
+      hot_context_menu(allowRowEdit = TRUE, allowColEdit = FALSE)
   })
-
-  # The table as it is now (this district's rows only -- just after a
-  # district change it can briefly still hold the previous one)
+  # The table as it is now, as supervisors rows (health area '' = the district)
   sup_now <- reactive({
     req(input$sup_table)
     d <- hot_to_r(input$sup_table)
     d[] <- lapply(d, function(x) trimws(dplyr::coalesce(as.character(x), '')))
-    d[d$health_area_name %in% ha_names(), ]
+    d$District[!nzchar(d$District)] <- district()   # rows just added
+    d <- d[d$District == district(), ]
+    data.frame(health_area_name = rep('', nrow(d)), supervisor_name = d$Name,
+               phone = ifelse(d$Type == 'Group', 'group', d$`WhatsApp number`))
   })
-
-  # Save the rows that differ from the last save (or load)
   sup_last <- NULL
-  observeEvent(sup_stored(), sup_last <<- sup_stored())
+  observeEvent(sup_stored(), {
+    d <- sup_stored()
+    sup_last <<- data.frame(health_area_name = rep('', nrow(d)), supervisor_name = d$Name,
+                            phone = ifelse(d$Type == 'Group', 'group', d$`WhatsApp number`))
+  })
+  .sup_key <- function(d) { r <- d[nzchar(d$supervisor_name) | nzchar(d$phone), ]
+                            paste(sort(paste(r$supervisor_name, ifelse(is_group(r$phone), 'group', normalize_phone(r$phone)))), collapse = '|') }
   save_supervisors <- function(d) {
-    old <- sup_last[match(d$health_area_name, sup_last$health_area_name), ]
-    changed <- d[d$supervisor_name != old$supervisor_name | d$phone != old$phone, ]
-    if (nrow(changed) == 0) return(TRUE)
+    if (identical(.sup_key(d), .sup_key(sup_last))) return(TRUE)
     tryCatch({
-      vb_set_supervisors(campaign_id(), district(), changed, user())
-      sup_last[match(changed$health_area_name, sup_last$health_area_name), ] <<- changed
+      vb_set_supervisors(campaign_id(), district(), d, user(), health_areas = '')
+      sup_last <<- d
       # A phone stored differently from how it was typed (international form,
       # e.g. 0612... -> 252612...): show it as stored
-      if (any(normalize_phone(changed$phone) != changed$phone)) sup_load(sup_load() + 1)
+      if (any(!is_group(d$phone) & normalize_phone(d$phone) != d$phone)) sup_load(sup_load() + 1)
       TRUE
     }, error = function(e) { showNotification(paste('Could not save:', conditionMessage(e)), type = 'error'); FALSE })
   }
   sup_paused <- debounce(sup_now, 1500)
   observeEvent(sup_paused(), save_supervisors(sup_paused()))
 
+  # Complete recipients: a group with a name, or a person with a name and phone
+  sup_ok <- function(d) nzchar(d$supervisor_name) & (is_group(d$phone) | nchar(normalize_phone(d$phone)) >= 11)
   output$sup_checks <- renderUI({
     line <- function(color, icon_name, text) div(style = sprintf('font-size: 12px; color: %s; margin-bottom: 10px;', color), icon(icon_name), ' ', text)
-    if (length(ha_names()) == 0 && isTRUE(no_map()))
-      return(line('#b45309', 'circle-info', sprintf(
-        'No health areas are drawn for %s, so they come from the team names in the GPS data. Find missed places first (step 1) to list them here.',
-        district())))
-    d <- sup_now()
-    missing <- d$health_area_name[!nzchar(d$supervisor_name) | nchar(normalize_phone(d$phone)) < 11]
-    if (length(missing)) line('#b45309', 'circle-info', paste('No name and phone yet, so nothing will be sent for:', paste(missing, collapse = ', ')))
-    else line('#15803d', 'check', 'Every health area has a supervisor.')
+    d <- sup_now(); ok <- sup_ok(d)
+    half <- (nzchar(d$supervisor_name) | nzchar(d$phone)) & !ok
+    tagList(
+      if (!any(ok)) line('#b45309', 'circle-info', sprintf('No one to send %s\'s message to yet.', district()))
+      else line('#15803d', 'check', sprintf('%s\'s message goes to %d %s: %s.', district(), sum(ok), if (sum(ok) == 1) 'recipient' else 'recipients',
+                                            paste(ifelse(is_group(d$phone[ok]), paste(d$supervisor_name[ok], '(group)'), d$supervisor_name[ok]), collapse = ', '))),
+      if (any(half)) line('#b45309', 'circle-info', paste('Not complete, so not sent to (a person needs a name and WhatsApp number, a group a name):',
+                                                         paste(d$supervisor_name[half], collapse = ', '))))
   })
 
   observeEvent(input$sup_continue, {
     if (!is.null(input$sup_table) && !save_supervisors(sup_now())) return()
-    r <- runs()
-    if (is.null(r) || nrow(r) == 0)
-      return(showNotification('No missed places saved for this district yet – find and save them first (step 1).', type = 'warning'))
-    updateSelectInput(session, 'send_run', selected = r$run_id[1])
-    n <- prepare_messages(r$run_id[1])
-    if (!is.null(n)) showNotification(sprintf('%d %s ready to send.', n, if (n == 1) 'message' else 'messages'), type = 'message')
     updateTabsetPanel(session, 'main_tabs', selected = 'send')
   })
 
@@ -1021,7 +851,7 @@ admin_server <- function(input, output, session, auth) {
   })
   output$sup_copy_ui <- renderUI({
     src <- sup_source()
-    if (is.null(src) || any(nzchar(sup_stored()$supervisor_name))) return(NULL)
+    if (is.null(src) || any(nzchar(sup_stored()$Name))) return(NULL)
     div(class = 'callout', sprintf('No supervisors saved for %s in this campaign yet.', district()),
         actionButton('sup_copy', sprintf('Copy %d from %s', src$n, src$campaign_name),
                      class = 'btn btn-default btn-sm', width = '100%', icon = icon('copy'), style = 'margin-top: 6px;'))
@@ -1034,10 +864,10 @@ admin_server <- function(input, output, session, auth) {
 
   # Or with Excel: download the table, fill it in, upload it
   output$sup_template <- downloadHandler(
-    filename = function() sprintf('supervisors_%s_%s.xlsx', gsub('[^A-Za-z0-9]+', '_', district()), Sys.Date()),
+    filename = function() sprintf('recipients_%s_%s.xlsx', gsub('[^A-Za-z0-9]+', '_', district()), Sys.Date()),
     content = function(file) {
       d <- sup_stored()
-      writexl::write_xlsx(list(Supervisors = data.frame(health_area = d$health_area_name, supervisor_name = d$supervisor_name, phone = d$phone)), file)
+      writexl::write_xlsx(list(Recipients = data.frame(type = d$Type, name = d$Name, whatsapp_number = d$`WhatsApp number`)), file)
     })
   observeEvent(input$sup_upload, {
     f <- input$sup_upload
@@ -1046,75 +876,106 @@ admin_server <- function(input, output, session, auth) {
       else as.data.frame(readxl::read_excel(f$datapath, col_types = 'text')),
       error = function(e) NULL)
     if (!is.null(new)) names(new) <- tolower(trimws(names(new)))
-    if (is.null(new) || !all(c('health_area', 'supervisor_name', 'phone') %in% names(new)))
-      return(showNotification('Please use the downloaded template (columns health_area, supervisor_name, phone).', type = 'error'))
-    new <- data.frame(health_area_name = trimws(new$health_area), supervisor_name = trimws(dplyr::coalesce(new$supervisor_name, '')),
-                      phone = trimws(dplyr::coalesce(new$phone, '')))
-    new <- new[new$health_area_name %in% ha_names() & !duplicated(new$health_area_name, fromLast = TRUE), ]
-    tryCatch(vb_set_supervisors(campaign_id(), district(), new, user()),
+    if (is.null(new) || !all(c('type', 'name', 'whatsapp_number') %in% names(new)))
+      return(showNotification('Please use the downloaded template (columns type, name, whatsapp_number).', type = 'error'))
+    grp <- tolower(trimws(dplyr::coalesce(new$type, ''))) == 'group'
+    new <- data.frame(health_area_name = '', supervisor_name = trimws(dplyr::coalesce(new$name, '')),
+                      phone = ifelse(grp, 'group', trimws(dplyr::coalesce(new$whatsapp_number, ''))))
+    # the file replaces the district's list
+    tryCatch(vb_set_supervisors(campaign_id(), district(), new, user(), health_areas = ''),
              error = function(e) showNotification(paste('Could not save:', conditionMessage(e)), type = 'error'))
     sup_load(sup_load() + 1)
-    showNotification(sprintf('%d health areas loaded from the file.', nrow(new)), type = 'message')
+    showNotification(sprintf('%d recipients loaded from the file.', sum(nzchar(new$supervisor_name))), type = 'message')
   })
 
   # --- 3. Send ------------------------------------------------------------------------------
+  # Each "Get latest coverage" reads GTS's geocoverage for the district's
+  # health areas (gts_geocoverage(), cumulative over the round so far) and
+  # keeps it as a saved run (coverage only, no places), which the messages
+  # and their send records hang on. (Missed places lists saved from the
+  # hidden Find screen are not offered here.)
+  cov_runs <- reactive({ r <- runs(); if (is.null(r)) r else r[r$source %in% 'gts_geocoverage', ] })
   observe({
-    r <- runs()
-    ch <- if (is.null(r) || nrow(r) == 0) c('Nothing saved yet for this district' = '')
-          else setNames(r$run_id, sprintf('%s to %s – %d missed places (saved %s by %s)',
-                                          format(as.Date(r$data_from), '%d %b'), format(as.Date(r$data_to), '%d %b'), r$n_places,
-                                          format(lubridate::with_tz(r$created_at, ODK_TZ), '%d %b %H:%M'), r$created_by))
+    r <- cov_runs()
+    ch <- if (is.null(r) || nrow(r) == 0) c('Nothing yet for this district' = '')
+          else setNames(r$run_id, sprintf('Coverage as of %s (by %s)', format(lubridate::with_tz(r$created_at, ODK_TZ), '%d %b %H:%M'), r$created_by))
     updateSelectInput(session, 'send_run', choices = ch)   # newest selected
   })
 
+  observeEvent(input$gts_fetch, {
+    g <- gts()
+    if (is.null(g)) return(showNotification('This campaign is not linked to a GTS tracking round.', type = 'warning'))
+    rid <- withProgress(message = 'Reading coverage from GTS', value = 0.5, tryCatch({
+      gc <- gts_geocoverage(g, district())
+      cov <- data.frame(district_name = district(), health_area = gc$health_area, team_area = '',
+                        populated_cells = gc$cells, visited_cells = gc$visited, u5_pop = NA_real_, u5_pop_visited = NA_real_,
+                        n_places = gc$cells - gc$visited, n_fixes = NA_integer_, n_devices = NA_integer_,
+                        teams = as.character(gc$teams), has_data = gc$has_data)
+      sd <- campaigns$start_date[campaigns$campaign_id == campaign_id()]
+      vb_save_run(campaign_id(), campaign_name(), district(), if (length(sd) && !is.na(sd)) as.Date(sd) else Sys.Date(),
+                  lubridate::as_date(lubridate::with_tz(Sys.time(), ODK_TZ)),
+                  list(source = 'gts_geocoverage', tracking_round_id = g$round_id), NULL,
+                  data.frame(moving_fast = logical(0), device_id = character(0)), list(places = NULL, coverage = cov), user())
+    }, error = function(e) { showNotification(paste('Could not read coverage from GTS:', conditionMessage(e)), type = 'error', duration = NULL); NULL }))
+    req(rid)
+    runs_changed(runs_changed() + 1)
+    session$onFlushed(function() updateSelectInput(session, 'send_run', selected = rid), once = TRUE)
+  })
+
   send_refresh <- reactiveVal(0)
-  run_id <- reactive({ req(input$send_run); as.integer(input$send_run) })
+  # The chosen saved list -- only one of this campaign and district: just
+  # after switching campaign or district, input$send_run can still hold the
+  # previous one's list until the choices update
+  run_id <- reactive({
+    req(input$send_run)
+    rid <- as.integer(input$send_run)
+    req(rid %in% cov_runs()$run_id)
+    rid
+  })
 
   output$send_run_info <- renderUI({
-    r <- runs()
+    r <- cov_runs()
     if (is.null(r) || nrow(r) == 0)
-      return(p(class = 'hint', 'Nothing saved yet for this district. Find and save missed places first (step 1).'))
+      return(p(class = 'hint', 'No coverage read for this district yet: click Get latest coverage.'))
     x <- r[r$run_id %in% as.integer(input$send_run), ]
     if (nrow(x) == 0) x <- r[1, ]
     div(class = 'hint',
-        tags$b(sprintf('%s to %s', format(as.Date(x$data_from), '%d %b'), format(as.Date(x$data_to), '%d %b'))),
-        sprintf(' – %d missed %s', x$n_places, if (x$n_places == 1) 'place' else 'places'), tags$br(),
-        sprintf('Saved %s by %s', format(lubridate::with_tz(x$created_at, ODK_TZ), '%d %b %H:%M'), x$created_by),
-        if (x$run_id != r$run_id[1]) div(style = 'color: #b45309; margin-top: 4px;', 'This is an earlier list, not the newest.'))
+        tags$b(sprintf('Coverage as of %s', format(lubridate::with_tz(x$created_at, ODK_TZ), '%d %b %H:%M'))),
+        sprintf(' (by %s)', x$created_by),
+        if (x$run_id != r$run_id[1]) div(style = 'color: #b45309; margin-top: 4px;', 'This is an earlier one, not the newest.'))
   })
 
-  # One message per supervisor of a health area with team GPS data (one
-  # without must not get a "no missed places" message). Supervisors already
-  # sent theirs keep it as sent. Returns the number of messages, or NULL.
+  # One district message per recipient (person or WhatsApp group): every
+  # health area of the district with its My Maps link (district_message()).
+  # Recipients already sent theirs keep it as sent. Returns the number of
+  # messages, or NULL. (The older per-health-area messages --
+  # supervisor_message(), with places list, supervisor page or PDF links --
+  # are not offered on screen any more.)
+  # The district message's health areas: data.frame(health_area, n_places,
+  # has_data, url) for district_message()
+  msg_areas <- function(rid, source = 'mymaps') {
+    cov <- vb_get_coverage(rid); cov <- cov[cov$team_area_name == '', ]
+    places <- vb_get_places(rid)
+    n <- if (is.null(places)) rep(0L, nrow(cov)) else as.integer(table(factor(places$health_area_name, levels = cov$health_area_name)))
+    url <- if (source == 'gts') { g <- gts(); if (is.null(g)) rep(NA_character_, nrow(cov)) else gts_map_link(g, district(), cov$health_area_name) }
+           else { links <- vb_get_mymaps(rid); links$url[match(cov$health_area_name, links$health_area_name)] }
+    data.frame(health_area = cov$health_area_name, n_places = n, has_data = cov$has_data, url = url,
+               geo_pct = ifelse(cov$populated_cells > 0, 100 * cov$visited_cells / cov$populated_cells, NA_real_))
+  }
   prepare_messages <- function(rid) {
-    if (!nzchar(APP_PUBLIC_URL)) { showNotification('Set APP_PUBLIC_URL in .env so links point at this app.', type = 'error'); return(NULL) }
     tryCatch({
       run <- vb_get_run(rid)
+      lang <- isolate(msg_opts())$lang; src <- isolate(msg_opts())$source
       sups <- vb_get_supervisors(campaign_id(), district())
-      places <- vb_get_places(rid)
-      cov <- vb_get_coverage(rid)
+      sups <- sups[sups$health_area_name == '' & sup_ok(sups), ]
+      areas <- msg_areas(rid, src)
       existing <- vb_get_dispatches(rid)
-      # Sending with a Google My Maps link: each health area's map, once pasted in
-      links <- if (isolate(msg_opts())$mymaps) vb_get_mymaps(rid) else NULL
-      # What the operator chose to include
-      opt <- isolate(msg_opts())
-      pdfs <- if (opt$pdf) pdf_ready(vb_pdf_areas(rid), opt$map) else character(0)
-      map_link <- function(h) { u <- links$url[match(h, links$health_area_name)]; if (length(u) && !is.na(u)) u else NULL }
-      with_data <- cov$health_area_name[cov$team_area_name == '' & cov$has_data %in% TRUE]
-      # complete rows only (the table saves itself as people type)
-      sups <- sups[sups$health_area_name %in% with_data & nzchar(trimws(sups$supervisor_name)) & nchar(normalize_phone(sups$phone)) >= 11, ]
-      sups <- sups[!duplicated(sups$health_area_name), ]   # one supervisor per health area
       msgs <- lapply(seq_len(nrow(sups)), function(i) {
         s <- sups[i, ]
         tok <- existing$token[existing$supervisor_id == s$supervisor_id][1]
         if (is.na(tok)) tok <- new_token()
-        pa <- if (is.null(places)) NULL else places[places$health_area_name == s$health_area_name, ]
         data.frame(supervisor_id = s$supervisor_id, supervisor_name = s$supervisor_name, phone = s$phone, token = tok,
-                   message = supervisor_message(s$supervisor_name, district(), s$health_area_name, run$data_to, pa,
-                                                link = if (opt$app) supervisor_link(tok), map_link = map_link(s$health_area_name),
-                                                pdf_link = if (s$health_area_name %in% pdfs) paste0(supervisor_link(tok), '&pdf=1'),
-                                                with_list = opt$list != 'none', max_list = if (opt$list == 'top5') 5 else Inf,
-                                                attached = opt$attach))
+                   message = district_message(district(), run$data_to, areas, lang, src))
       })
       if (length(msgs)) vb_upsert_dispatches(rid, dplyr::bind_rows(msgs), user())
       send_refresh(send_refresh() + 1)
@@ -1125,26 +986,25 @@ admin_server <- function(input, output, session, auth) {
   # Messages are kept ready whenever the Send tab is open (supervisors may
   # have changed since)
   # What goes in the messages (the sidebar's "What the message includes")
-  msg_opts <- reactive(list(list = input$msg_list %||% 'all', app = isTRUE(input$msg_app), mymaps = isTRUE(input$msg_mymaps),
-                            pdf = isTRUE(input$msg_pdf), attach = isTRUE(input$msg_attach),
-                            map = list(size = input$map_size %||% 'A3', base = input$map_base %||% 'satellite', tracks = isTRUE(input$map_tracks))))
-
+  # Only the Google My Maps link is offered on screen; the places list,
+  # supervisor app link and PDF maps are still supported here.
+  # GTS map links only. (The Google My Maps method -- msg_opts source
+  # 'mymaps', its table columns and files -- stays in the code for later.)
+  msg_opts <- reactive({
+    src <- 'gts'
+    list(list = 'none', app = FALSE, mymaps = identical(src, 'mymaps'), pdf = FALSE, attach = FALSE,
+         map = list(size = 'A3', base = 'satellite', tracks = FALSE), lang = input$send_lang %||% 'en', source = src)
+  })
   observeEvent(list(input$main_tabs, input$send_run, msg_opts()), {
-    req(input$main_tabs == 'send', isTruthy(input$send_run))
-    prepare_messages(as.integer(input$send_run))
+    req(input$main_tabs == 'send')
+    prepare_messages(run_id())
   })
   # Maps are made only on asking, once the map options are set
   observeEvent(input$make_maps, {
-    req(isTruthy(input$send_run))
-    make_pdfs(as.integer(input$send_run))
-    prepare_messages(as.integer(input$send_run))
+    make_pdfs(run_id())
+    prepare_messages(run_id())
   })
 
-  # A list that already has My Maps links opens on sending with them
-  observeEvent(input$send_run, {
-    req(isTruthy(input$send_run))
-    updateCheckboxInput(session, 'msg_mymaps', value = nrow(vb_get_mymaps(as.integer(input$send_run))) > 0)
-  })
 
   # One row per health area of the list: its supervisor's message (if any)
   # and, sending with My Maps, its map link
@@ -1154,12 +1014,17 @@ admin_server <- function(input, output, session, auth) {
     rid <- run_id()
     cov <- vb_get_coverage(rid)
     cov <- cov[cov$team_area_name == '', ]
-    list(ha = cov[order(cov$health_area_name), c('health_area_name', 'has_data', 'n_places')],
+    list(ha = cov[order(cov$health_area_name), c('health_area_name', 'has_data', 'n_places', 'populated_cells', 'visited_cells')],
          d = vb_get_dispatches(rid), links = vb_get_mymaps(rid), sups = tryCatch(vb_get_supervisors(campaign_id(), district()), error = function(e) NULL),
-         opt = msg_opts(), pdfs = vb_pdf_areas(rid))
+         opt = msg_opts(), pdfs = vb_pdf_areas(rid), run = vb_get_run(rid), areas = msg_areas(rid, msg_opts()$source))
   })
-  # The row's dispatch (one supervisor per health area)
-  row_dispatch <- function(x) match(x$ha$health_area_name, x$d$health_area_name)
+  # The district message's dispatches (one per recipient)
+  district_dispatches <- function(x) x$d[x$d$health_area_name %in% '', ]
+  # Health areas with missed places still without a map link
+  links_missing <- function(x) {
+    if (identical(x$opt$source, 'gts')) return(x$areas$health_area[is.na(x$areas$url)])
+    setdiff(isolate(mm_areas()), x$links$health_area_name[!is.na(x$links$url)])
+  }
 
   # --- Sending with a Google My Maps link ---------------------------------------
   # My Maps has no API, so for each health area the operator imports the
@@ -1171,11 +1036,14 @@ admin_server <- function(input, output, session, auth) {
   mm_areas <- reactive({ pl <- run_places(); if (is.null(pl)) character(0) else base::sort(base::unique(pl$health_area_name)) })
   mm_title <- function(h) {
     r <- run_row()
-    sprintf('Missed places – %s, %s (%s to %s)', h, district(), format(as.Date(r$data_from), '%d %b'), format(as.Date(r$data_to), '%d %b %Y'))
+    if (nrow(r) == 0) return(sprintf('Missed places – %s, %s', h, district()))
+    sprintf('Missed places – %s, %s (%s to %s)', h, district(), format(as.Date(r$data_from[1]), '%d %b'), format(as.Date(r$data_to[1]), '%d %b %Y'))
   }
   mm_kml <- function(h) {
     pl <- run_places(); drawn <- areas_d()$health_areas
-    places_kml(pl[pl$health_area_name == h, ], mm_title(h), ha_poly = if (!is.null(drawn)) drawn[drawn$health_area == h, ])
+    ta <- areas_d()$team_areas
+    places_kml(pl[pl$health_area_name == h, ], mm_title(h), ha_poly = if (!is.null(drawn)) drawn[drawn$health_area == h, ],
+               ta_poly = if (!is.null(ta)) ta[ta$health_area == h, ])
   }
   # A row's file: made on request and handed to the browser to save
   observeEvent(input$mm_file, {
@@ -1205,10 +1073,9 @@ admin_server <- function(input, output, session, auth) {
     teams <- base::union(teams, stats::na.omit(pa$assigned_team))   # as on the supervisor's page
     bb <- sf::st_bbox(if (!is.null(ha_poly) && nrow(ha_poly)) ha_poly else pa)
     pad <- 0.15 * max(bb[['xmax']] - bb[['xmin']], bb[['ymax']] - bb[['ymin']]) + 0.005
-    rows <- vb_load_entries(run$data_from, run$data_to, bb + c(-pad, -pad, pad, pad))
-    if (nrow(rows) == 0) return(NULL)
     p <- utils::modifyList(DEFAULT_PARAMS, as.list(jsonlite::fromJSON(run$params)))
-    pg <- clean_pings(rows, p)$pings
+    pg <- gts_area_tracks(run$campaign_id, run$data_from, run$data_to, bb + c(-pad, -pad, pad, pad), unlist(p$ignore_teams))
+    if (is.null(pg)) return(NULL)
     pg$mine <- pg$team_name %in% teams
     ln <- lapply(c(FALSE, TRUE), function(m) { l <- track_lines(pg[pg$mine == m, ], p); if (!is.null(l)) l$mine <- m; l })
     list(lines = do.call(rbind, Filter(Negate(is.null), ln)), points = pg)
@@ -1283,35 +1150,33 @@ admin_server <- function(input, output, session, auth) {
     })
 
   output$send_progress <- renderUI({
-    x <- send_rows(); j <- row_dispatch(x)
-    n <- sum(!is.na(j))
-    if (n == 0) return(p(class = 'summary', style = 'color: #64748b;', 'No messages to send yet.'))
-    p(class = 'summary', tags$b(sprintf('%d of %d sent', sum(!is.na(x$d$send_clicked_at[j[!is.na(j)]])), n)),
-      if (x$opt$mymaps) span(class = 'muted', sprintf(
+    x <- send_rows(); d <- district_dispatches(x)
+    if (nrow(d) == 0) return(p(class = 'summary', style = 'color: #64748b;',
+                               'No one to send to yet – add the district\'s recipients (step 2).'))
+    if (identical(x$opt$source, 'gts')) return(p(class = 'summary', tags$b(sprintf('%d of %d sent', sum(!is.na(d$send_clicked_at)), nrow(d)))))
+    p(class = 'summary', tags$b(sprintf('%d of %d sent', sum(!is.na(d$send_clicked_at)), nrow(d))),
+      span(class = 'muted', sprintf(
         '%d of %d My Maps links added. In My Maps: Create a new map, Import the file, paste the title, then Share with Anyone with the link.',
         sum(mm_areas() %in% x$links$health_area_name), length(mm_areas()))))
   })
 
+  # One row per health area: its missed places and the steps to make its My Maps map
   send_tbl <- function(x) {
-    j <- row_dispatch(x); d <- x$d[j, ]; h <- x$ha$health_area_name; i <- seq_along(h)
-    has_msg <- !is.na(j)
-    mm <- x$opt$mymaps
+    h <- x$ha$health_area_name; i <- seq_along(h)
+    mm <- !identical(x$opt$source, 'gts')
     url <- x$links$url[match(h, x$links$health_area_name)]
     with_places <- h %in% isolate(mm_areas())
-    why <- ifelse(!x$ha$has_data %in% TRUE, '<span style="color: #94a3b8;">No team GPS data</span>',
-           ifelse(!h %in% x$sups$health_area_name[nzchar(x$sups$supervisor_name) & nchar(normalize_phone(x$sups$phone)) >= 11],
-                  '<a href="#" style="color: #b45309;" onclick="$(\'.hdr-tab[data-tab=supervisors]\').click(); return false;">No supervisor or phone – add</a>',
-                  '<span style="color: #94a3b8;">Not ready yet</span>'))
-    # A message with no link and no list says nothing useful
-    empty <- !mm && !x$opt$app && !x$opt$pdf && !x$opt$attach && x$opt$list == 'none'
-    send <- ifelse(!has_msg, why,
-            ifelse(empty, '<span style="color: #b45309;">Choose what the message includes</span>',
-            ifelse(mm & with_places & is.na(url), '<span style="color: #b45309;">Add the map link first</span>',
-            ifelse(x$opt$pdf & with_places & !h %in% pdf_ready(x$pdfs, x$opt$map), '<span style="color: #b45309;">Generate the maps first</span>',
-                   sprintf('<a class="btn btn-success btn-sm" target="_blank" href="%s" onclick="Shiny.setInputValue(\'sent_click\', {id: %d, nonce: Math.random()}, {priority: \'event\'})">%s</a>',
-                           wa_link(d$phone, d$message), d$dispatch_id, ifelse(is.na(d$send_clicked_at), 'Send', 'Send again'))))))
-    out <- data.frame(`Health area` = h, Supervisor = ifelse(has_msg, d$supervisor_name, ''), Phone = ifelse(has_msg, d$phone, ''),
-                      `Missed places` = x$ha$n_places, check.names = FALSE)
+    out <- if (mm) data.frame(`Health area` = h, `Missed places` = ifelse(!x$ha$has_data %in% TRUE, 'No team GPS data', as.character(x$ha$n_places)),
+                              check.names = FALSE)
+           else data.frame(`Health area` = h, `Geo coverage` = ifelse(!x$ha$has_data %in% TRUE, 'No Vaccine Buddy data received',
+                                                                     paste0(fmt_geo(100 * x$ha$visited_cells / x$ha$populated_cells), '%')),
+                           check.names = FALSE)
+    if (!mm) {   # GTS: the health area's live map, or why it has none yet
+      g <- x$areas$url[match(h, x$areas$health_area)]
+      out$`GTS map` <- ifelse(is.na(g), '<span style="color: #b45309;">GTS ID not known yet</span>',
+                              sprintf('<a class="btn btn-default btn-xs" href="%s" target="_blank" onclick="event.stopPropagation();">Open</a>',
+                                      htmltools::htmlEscape(g, attribute = TRUE)))
+    }
     if (mm) {
       js_str <- function(s) as.character(jsonlite::toJSON(s, auto_unbox = TRUE))
       act <- function(input, k) sprintf("event.stopPropagation(); Shiny.setInputValue('%s', {i: %d, nonce: Math.random()}, {priority: 'event'})", input, k)
@@ -1324,8 +1189,6 @@ admin_server <- function(input, output, session, auth) {
         '<div class="mm-cell">%s<input type="url" class="form-control mm-link" value="%s" placeholder="Paste the share link" onclick="event.stopPropagation();" onchange="Shiny.setInputValue(\'mm_link\', {i: %d, url: this.value, nonce: Math.random()}, {priority: \'event\'})"></div>',
         ifelse(is.na(url), '', '<i class="fa fa-circle-check" style="color: #16a34a;"></i>'), htmltools::htmlEscape(ifelse(is.na(url), '', url), attribute = TRUE), i), '')
     }
-    out$Send <- send
-    out$Sent <- ifelse(has_msg & !is.na(d$send_clicked_at), format(lubridate::with_tz(d$send_clicked_at, ODK_TZ), '%d %b %H:%M'), '')
     out
   }
 
@@ -1334,7 +1197,7 @@ admin_server <- function(input, output, session, auth) {
   output$send_table <- renderDT({
     run_id(); msg_opts()$mymaps
     tbl <- send_tbl(isolate(send_rows()))
-    html <- c('1. File', '2. My Maps', '3. Title', '4. Share link', 'Send')
+    html <- c('GTS map', '1. File', '2. My Maps', '3. Title', '4. Share link')
     datatable(tbl, rownames = FALSE, escape = setdiff(names(tbl), html), selection = 'single',
               options = modifyList(DT_OPTS, list(scrollY = 'calc(100vh - 210px)',
                                                  columnDefs = list(list(orderable = FALSE, targets = which(names(tbl) %in% html) - 1)))))
@@ -1349,15 +1212,39 @@ admin_server <- function(input, output, session, auth) {
     send_refresh(send_refresh() + 1)
   })
 
-  # On the right: the selected row's message, else the first one with a message
+  # On the right: who gets the district message, a Send button each (once
+  # every health area has its map link), and the message in the language
+  # chosen in the sidebar
   output$send_preview <- renderUI({
-    x <- send_rows(); j <- row_dispatch(x)
-    r <- input$send_table_rows_selected %||% which(!is.na(j))[1]
-    if (length(r) == 0 || is.na(r)) return(p(class = 'hint', 'No messages yet.'))
-    if (is.na(j[r])) return(tagList(div(class = 'rightbar-title', x$ha$health_area_name[r]), p(class = 'hint', 'No message for this health area.')))
-    d <- x$d[j[r], ]
-    tagList(div(class = 'rightbar-title', sprintf('Message to %s', d$supervisor_name)),
-            tags$pre(class = 'msg-preview', d$message))
+    x <- send_rows(); d <- district_dispatches(x)
+    if (nrow(d) == 0) return(tagList(div(class = 'rightbar-title', 'District message'),
+      p(class = 'hint', 'No recipients yet. ', tags$a(href = '#', onclick = "$('.hdr-tab[data-tab=supervisors]').click(); return false;",
+                                                       'Add the district\'s people or WhatsApp group'), '.')))
+    d <- d[order(!is_group(d$phone), d$supervisor_name), ]
+    miss <- links_missing(x)
+    btn <- function(k) {
+      g <- is_group(d$phone[k])
+      sent <- !is.na(d$send_clicked_at[k])
+      label <- if (g) sprintf('Send to group: %s', d$supervisor_name[k]) else sprintf('Send to %s', d$supervisor_name[k])
+      div(style = 'margin-bottom: 6px;',
+          tags$a(class = 'btn btn-success btn-sm', style = 'width: 100%; text-align: left; white-space: normal;', target = '_blank',
+                 href = wa_link(d$phone[k], d$message[k]),
+                 onclick = sprintf("Shiny.setInputValue('sent_click', {id: %d, nonce: Math.random()}, {priority: 'event'})", d$dispatch_id[k]),
+                 icon('whatsapp'), ' ', label, if (sent) ' (again)'),
+          div(style = 'font-size: 11px; color: #64748b;',
+              if (g) sprintf('WhatsApp asks which chat: choose the group "%s". ', d$supervisor_name[k]) else d$phone[k],
+              if (sent) sprintf(' – sent %s', format(lubridate::with_tz(d$send_clicked_at[k], ODK_TZ), '%d %b %H:%M'))))
+    }
+    tagList(
+      div(class = 'rightbar-title', sprintf('District message – %s', district())),
+      if (length(miss)) div(class = 'callout',
+        if (identical(x$opt$source, 'gts'))
+          sprintf('No GTS map link yet for %d health %s (their GTS ID isn\'t known yet): %s. Run scripts/fetch_gts_area_ids.R, or switch to Google My Maps.',
+                  length(miss), if (length(miss) == 1) 'area' else 'areas', paste(miss, collapse = ', '))
+        else sprintf('Add the My Maps link for %d more health %s first: %s.', length(miss),
+                     if (length(miss) == 1) 'area' else 'areas', paste(miss, collapse = ', ')))
+      else lapply(seq_len(nrow(d)), btn),
+      tags$pre(class = 'msg-preview', style = 'margin-top: 8px;', d$message[1]))
   })
   # --- Admin: users and analysis settings (admins only) ----------------------------------
   is_admin <- reactive(identical(auth$role, 'admin'))
@@ -1380,7 +1267,6 @@ admin_server <- function(input, output, session, auth) {
       if (is.numeric(v) && length(v) == 1 && !is.na(v) && v >= 0) v else NA
     })
     problem <- if (anyNA(unlist(new))) 'Please enter a number (0 or more) in every box.'
-      else if (new$max_place_children < 20) 'Missed areas can only be split into places of 20 children or more.'
       else NULL
     if (!is.null(problem)) return(showNotification(problem, type = 'error'))
     ok <- tryCatch({ vb_save_params(new, user()); TRUE },
@@ -1409,8 +1295,18 @@ admin_server <- function(input, output, session, auth) {
   })
   team_squares <- reactive({
     req(is_admin(), identical(input$main_tabs, 'admin'), identical(input$admin_tabs, 'teams'))
-    days <- campaign_days()
-    withProgress(message = 'Loading teams...', vb_team_squares(days[1], days[2]))
+    days <- campaign_days(); g <- gts()
+    if (is.null(g)) return(withProgress(message = 'Loading teams...', vb_team_squares(days[1], days[2])))
+    # GTS: from the campaign's start to today
+    sd <- campaigns$start_date[campaigns$campaign_id == campaign_id()]
+    from <- if (length(sd) && !is.na(sd)) as.Date(sd) else Sys.Date() - 7
+    withProgress(message = 'Loading teams...', {
+      pts <- gts_points(g$round_id, from, max(from, min(Sys.Date(), days[2])))
+      pts <- pts[!is.na(pts$lon) & !is.na(pts$lat) & !is.na(pts$team_name), ]
+      if (nrow(pts) == 0) data.frame(team_name = character(0), lon = numeric(0), lat = numeric(0), n = integer(0))
+      else as.data.frame(dplyr::count(data.frame(team_name = pts$team_name, lon = round(pts$lon, 2), lat = round(pts$lat, 2)),
+                                 team_name, lon, lat, name = 'n'))
+    })
   })
   teams_changed <- reactiveVal(0)
   team_list <- reactive({
@@ -1506,7 +1402,7 @@ admin_server <- function(input, output, session, auth) {
     ok <- tryCatch({
       for (k in changed) {
         b <- e$`Belongs to`[k]; dist <- e$District[k]
-        role <- switch(b, 'From its name' = 'auto', 'Not part of a health area' = 'no_area', 'Ignore – not a vaccination team' = 'ignore', 'area')
+        role <- if (b == TEAM_AUTO) 'auto' else if (b == TEAM_NONE) 'no_area' else if (b == TEAM_IGNORE) 'ignore' else 'area'
         ha <- NA_character_
         if (role == 'area') {
           i <- match(b, opts$label); ha <- opts$ha[i]
@@ -1596,4 +1492,7 @@ admin_server <- function(input, output, session, auth) {
     req(is_admin(), pending_users())
     removeModal(); apply_users(pending_users()); pending_users(NULL)
   })
+
+  # --- Analytics tab (R/ui_analytics.R) ----------------------------------------
+  analytics_server(input, output, session, campaign_id, district, areas, gts)
 }

@@ -16,14 +16,13 @@
 # can ignore driving (walk_max_kmh).
 #
 # Lid-open/close and temperature rows usually have no GPS fix of their own,
-# so they drop out in step 3 -- visits are measured from the GPS track only.
+# so they drop out in step 2 -- visits are measured from the GPS track only.
 # =============================================================================
 
 # Distance (m) and speed (km/h) from each fix to the previous one of the
 # same device. Expects rows sorted by device_id, ts.
 .add_steps <- function(d) {
   n <- nrow(d)
-  prev <- c(NA_integer_, seq_len(n - 1))
   same_dev <- c(FALSE, d$device_id[-1] == d$device_id[-n])
   pts <- sf::st_as_sf(d[, c('lon', 'lat')], coords = c('lon', 'lat'), crs = 4326)
   dist <- rep(NA_real_, n)

@@ -211,16 +211,16 @@ supervisor_server <- function(input, output, session, token) {
       addCircleMarkers(data = p, group = 'places', lng = ~lon, lat = ~lat, radius = 11, color = '#fff', weight = 2,
                        fillColor = status_col(p$status), fillOpacity = 1, options = pathOptions(pane = 'places'),
                        popup = ~sprintf('<b>#%d</b> %s<br>%s<br><a href="%s" target="_blank"><b>Navigate ▶</b></a>',
-                                        place_no, htmltools::htmlEscape(label), team_label(assigned_team), gmaps_nav(lat, lon))) |>
+                                        place_no, htmltools::htmlEscape(label), htmltools::htmlEscape(team_label(assigned_team)), gmaps_nav(lat, lon))) |>
       addLabelOnlyMarkers(data = p, group = 'places', lng = ~lon, lat = ~lat, label = ~as.character(place_no),
                           labelOptions = labelOptions(noHide = TRUE, direction = 'center', textOnly = TRUE, className = 'num-label'))
   })
 
   # --- Team GPS tracks (off by default: saves mobile data) ---------------------
   # Every team's GPS around the health area (its extent plus ~2 km), loaded
-  # once when first switched on. Orange: the health area's own teams on the
+  # once when first switched on. Magenta: the health area's own teams on the
   # supervisor's page -- or, on a team's page, that team (or the ticked
-  # places' teams); blue: everyone else, in the health area or not.
+  # places' teams); cyan: everyone else, in the health area or not.
   ha_teams <- base::union(trimws(strsplit(info$teams %||% '', ',')[[1]]), teams)
   ha_teams <- ha_teams[nzchar(ha_teams)]
   mine <- if (!is.null(team_q)) team_q
@@ -228,10 +228,7 @@ supervisor_server <- function(input, output, session, token) {
           else ha_teams
   track_pings <- reactive({
     req(isTRUE(input$sup_tracks), !is.null(area_bb))
-    rows <- vb_load_entries(info$data_from, info$data_to, area_bb)
-    rows <- rows[!rows$team_name %in% unlist(run_params$ignore_teams), ]
-    if (nrow(rows) == 0) return(NULL)
-    clean_pings(rows, run_params)$pings
+    gts_area_tracks(info$campaign_id, info$data_from, info$data_to, area_bb, unlist(run_params$ignore_teams))
   })
   observe({
     proxy <- leafletProxy('sup_map') |> clearGroup('tracks') |> removeControl('trk_legend')
@@ -259,7 +256,9 @@ supervisor_server <- function(input, output, session, token) {
   observeEvent(input$place_action, {
     a <- input$place_action
     req(team_view, a$status %in% names(STATUS_COLORS))   # teams only, never the supervisor's own link
-    ok <- tryCatch({ vb_set_place_status(a$id, a$status, via = paste0(if (team_view) 'team:' else 'supervisor:', info$dispatch_id)); TRUE },
+    # only a place this link shows (the id comes from the browser)
+    req(isTRUE(as.integer(a$id) %in% in_view(places())$place_id))
+    ok <- tryCatch({ vb_set_place_status(a$id, a$status, via = paste0('team:', info$dispatch_id)); TRUE },
                    error = function(e) FALSE)
     if (!ok) return(showNotification('Could not save – check your connection and try again.', type = 'error'))
     p <- places()

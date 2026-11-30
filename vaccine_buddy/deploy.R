@@ -19,7 +19,8 @@ app_files <- c(
   'app.R', 'global.R',
   file.path('R', list.files(file.path(app_dir, 'R'))),
   file.path('www', list.files(file.path(app_dir, 'www'), recursive = TRUE)),
-  'data/som_u5_population_2026_100m.tif',
+  # GTS targeted-area grids and which campaign each round belongs to (R/gts.R)
+  file.path('data/gts_grids', list.files(file.path(app_dir, 'data/gts_grids'))),
   # district boundaries, for districts with no health areas drawn
   file.path('data/boundary_sets', list.files(file.path(app_dir, 'data/boundary_sets'), pattern = '^districts_shp[.]Rds$', recursive = TRUE))
 )

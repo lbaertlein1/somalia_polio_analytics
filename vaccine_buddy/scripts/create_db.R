@@ -338,6 +338,49 @@ statements <- list(
 
   "ALTER TABLE area_pdfs ADD COLUMN IF NOT EXISTS tracks BOOLEAN NOT NULL DEFAULT FALSE",
 
+  # GTS track points, saved the first time the app reads a day from GTS
+  # (R/gts.R .gts_day()), so later reads come from here. One row per GTS
+  # point, with GTS's Valid flag; gts_days records which Somalia local days
+  # of a round are saved and when they were read. A day read more than 48 h
+  # after it ended is final and never read from GTS again; a recent one is
+  # re-read (late uploads) and replaced.
+  "CREATE TABLE IF NOT EXISTS gts_points (
+    round_id    INTEGER NOT NULL,
+    point_id    BIGINT  NOT NULL,           -- GTS track id
+    device_id   TEXT,                       -- IMEI
+    team_name   TEXT,                       -- Team_Code
+    ts          TIMESTAMPTZ NOT NULL,       -- GPS_Timestamp_UTC
+    lon         DOUBLE PRECISION,
+    lat         DOUBLE PRECISION,
+    accuracy_m  DOUBLE PRECISION,
+    speed_mps   DOUBLE PRECISION,
+    tgt_id      TEXT,                       -- GTS targeted area (NA outside them, or rounds with no grid)
+    valid       BOOLEAN NOT NULL,           -- GTS raw_track Valid = 1
+    PRIMARY KEY (round_id, point_id)
+  )",
+  "CREATE INDEX IF NOT EXISTS idx_gtsp_round_ts ON gts_points(round_id, ts)",
+  # Every row read from the GTS API, all fields, as JSON: source = 'track',
+  # 'raw_track' or 'odk_<form_id>' (Vaccine Buddy events / temperature).
+  # Field names differ per round, hence JSON. ts = the row's GPS or
+  # submission time (UTC).
+  "CREATE TABLE IF NOT EXISTS gts_raw (
+    round_id   INTEGER NOT NULL,
+    source     TEXT    NOT NULL,
+    id         BIGINT  NOT NULL,
+    ts         TIMESTAMPTZ,
+    data       JSONB   NOT NULL,
+    saved_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (round_id, source, id)
+  )",
+  "CREATE INDEX IF NOT EXISTS idx_gtsraw_round_src_ts ON gts_raw(round_id, source, ts)",
+  "CREATE TABLE IF NOT EXISTS gts_days (
+    round_id   INTEGER NOT NULL,
+    day        DATE    NOT NULL,            -- Somalia local day
+    pulled_at  TIMESTAMPTZ NOT NULL,
+    n_points   INTEGER NOT NULL,
+    PRIMARY KEY (round_id, day)
+  )",
+
   "CREATE TABLE IF NOT EXISTS place_status_log (
     id           SERIAL PRIMARY KEY,
     place_id     INTEGER NOT NULL REFERENCES missed_places(place_id) ON DELETE CASCADE,

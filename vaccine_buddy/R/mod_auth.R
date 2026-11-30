@@ -101,11 +101,7 @@ authServer <- function(id) {
     )
     
     output$error_msg <- renderUI(NULL)
-    
-    validate_credentials <- function(uname, pword) {
-      vb_validate_credentials(uname, pword)
-    }
-    
+
     observeEvent(input$login_btn, {
       uname <- trimws(input$username %||% '')
       pword <- input$password        %||% ''
@@ -117,7 +113,7 @@ authServer <- function(id) {
         return()
       }
       
-      match_row <- validate_credentials(uname, pword)
+      match_row <- vb_validate_credentials(uname, pword)
       
       if (is.null(match_row)) {
         output$error_msg <- renderUI(

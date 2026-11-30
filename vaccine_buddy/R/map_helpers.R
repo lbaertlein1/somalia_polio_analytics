@@ -44,7 +44,7 @@ track_lines <- function(pg, params) {
 }
 
 #' Add clean_pings() points as tracks (lines and points) to a leaflet map or
-#' proxy, in the given colours (blue by default).
+#' proxy, in the given colours (cyan by default).
 add_tracks <- function(map, pg, params, group = 'tracks', pane = NULL, max_points = 40000,
                        line_color = TRACK_LINE, point_color = TRACK_POINT) {
   if (is.null(pg) || nrow(pg) == 0) return(map)
@@ -56,5 +56,15 @@ add_tracks <- function(map, pg, params, group = 'tracks', pane = NULL, max_point
   leaflet::addCircleMarkers(map, data = pts, lng = ~lon, lat = ~lat, group = group, radius = 2.5,
                             color = TRACK_EDGE, weight = 0.8, opacity = 0.9,
                             fillColor = point_color, fillOpacity = 0.95, options = opts,
-                            popup = ~sprintf('%s<br>%s', team_label(team_name), format(ts, '%a %d %b %H:%M')))
+                            popup = ~sprintf('%s<br>%s', htmltools::htmlEscape(team_label(team_name)), format(ts, '%a %d %b %H:%M')))
+}
+
+#' The points a map draws as routes: those GTS marked valid (not in transit)
+#' with reported accuracy no worse than max_accuracy_m -- the same points
+#' coverage counts, so a route never runs through ground it didn't cover.
+map_points <- function(pts, max_acc = DEFAULT_PARAMS$max_accuracy_m) {
+  if (is.null(pts) || !nrow(pts)) return(pts)
+  ok <- if ('valid' %in% names(pts)) pts$valid %in% TRUE else rep(TRUE, nrow(pts))
+  if ('accuracy_m' %in% names(pts)) ok <- ok & (is.na(pts$accuracy_m) | pts$accuracy_m <= max_acc)
+  pts[ok, , drop = FALSE]
 }

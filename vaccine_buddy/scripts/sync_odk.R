@@ -1,16 +1,19 @@
 # =============================================================================
-# sync_odk.R -- copy new Vaccine Buddy uploads from ODK Central into the
-# vaccine_buddy database. Runs on the VM only; the app never calls ODK.
+# sync_odk.R -- refresh the vaccine_buddy database from ODK Central: local
+# place names from campaign monitoring forms (R/place_names.R), used to
+# describe missed places. Runs on the VM only; the app never calls ODK.
+# Vaccine Buddy tracks now come from GTS (R/gts.R), so they are pulled from
+# ODK only with --tracks.
 #
 #   Rscript scripts/sync_odk.R                  hourly update
 #   Rscript scripts/sync_odk.R --if-requested   every minute: runs only if
 #                                               someone clicked "Check for
-#                                               new data" in the app
-#   Rscript scripts/sync_odk.R --full           re-pull everything
+#                                               new place names" in the app
+#   Rscript scripts/sync_odk.R --tracks         also copy new Vaccine Buddy
+#                                               uploads (--full: all of them)
 #
 # Run from the vaccine_buddy/ folder (it reads .env, R/odk.R and
-# R/place_names.R -- the update also refreshes local place names from
-# campaign monitoring forms). Crontab lines: scripts/crontab.txt. Needs R
+# R/place_names.R). Crontab lines: scripts/crontab.txt. Needs R
 # packages DBI, RPostgres, ruODK and lubridate (not the app's spatial
 # packages). Each update is recorded in vb_sync_log; exits non-zero on error.
 # =============================================================================
@@ -47,7 +50,8 @@ if ('--if-requested' %in% args) {
 
 source('R/odk.R')
 source('R/place_names.R')
-res <- odk_sync(con, triggered_by = if (!is.null(request)) request$requested_by[1] else 'cron', full = '--full' %in% args)
+res <- odk_sync(con, triggered_by = if (!is.null(request)) request$requested_by[1] else 'cron', full = '--full' %in% args,
+                tracks = '--tracks' %in% args)
 
 if (!is.null(request)) {
   if (res$status == 'busy') {

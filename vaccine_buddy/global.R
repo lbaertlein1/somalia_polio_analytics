@@ -1,24 +1,28 @@
 # =============================================================================
 # Vaccine Buddy -- missed-area follow-up
 #
-# 1. Reads the current published health areas, team areas, IDP sites and
-#    health facilities for a campaign from the health area adjuster DB.
-# 2. Pulls Vaccine Buddy carrier GPS pings from ODK Central (ruODK) and
-#    cleans them.
-# 3. Classifies every WorldPop 100m cell inside the health areas as
-#    populated / not, and visited / not, and groups populated-but-unvisited
-#    cells into "missed places".
+# 1. Reads the campaign's published health areas, IDP sites and health
+#    facilities from the health area adjuster DB (map context, landmarks).
+# 2. Reads Vaccine Buddy GPS for the chosen days straight from the GTS API
+#    (R/gts.R): every track point with the GTS targeted area it fell in and
+#    GTS's Valid flag.
+# 3. Every GTS targeted area (the grid uploaded to the round,
+#    data/gts_grids/) with no valid team point is a missed place, with the
+#    grid's own under-5 estimate, health area and team area. Cells can be
+#    painted on or off by hand.
 # 4. Sends each health area supervisor a WhatsApp message (click-to-send)
-#    with a summary and a link to a phone-friendly page listing that
-#    area's missed places, each with a Google Maps "navigate" button.
+#    with a link to a Google My Maps map of that area's missed places.
+#
+# ODK is still used for local place names (campaign monitoring, R/place_names.R),
+# refreshed on the VM by scripts/sync_odk.R; Vaccine Buddy tracks are no
+# longer pulled from ODK (--tracks brings that back). Kept in the code but
+# not used by the screens: the 100 m WorldPop analysis (analysis.R) and the
+# other ways of sending (places list, supervisor page link, PDF maps).
 #
 # Two faces, one app (routed in app.R on the ?t= query parameter):
 #   - admin (login, this app's own accounts): run analysis, check contacts, send
-#
-# A district with no health areas drawn in the adjuster still works: its
-# health areas are taken from the vaccination team names in the GPS data
-# (infer_health_areas() in analysis.R), with no boundaries shown on maps.
 #   - supervisor (?t=<token>, no login): their own missed places
+#
 # =============================================================================
 
 library(shiny)
@@ -48,7 +52,10 @@ if (file.exists('.env')) dotenv::load_dot_env('.env')
 
 # --- Config -------------------------------------------------------------------
 ODK_TZ         <- Sys.getenv('ODK_TZ', 'Africa/Mogadishu')
-WORLDPOP_FILE  <- Sys.getenv('WORLDPOP_FILE', 'data/som_u5_population_2026_100m.tif')
+# WorldPop under-5 raster: only the retired 100 m analysis (analysis.R)
+# used it, and it is no longer loaded. To run that analysis again, load it
+# with terra::rast(Sys.getenv('WORLDPOP_FILE', 'data/som_u5_population_2026_100m.tif'))
+# and add the file back to deploy.R.
 APP_PUBLIC_URL <- Sys.getenv('APP_PUBLIC_URL', '')   # e.g. https://<account>.shinyapps.io/vaccine_buddy/
 # District boundaries, one folder per adjuster boundary set (copied from
 # health_area_adjuster/modular_health_area_app/data/boundary_sets/<set>/
@@ -100,5 +107,3 @@ onStop(function() {
   if (!is.null(vb_pool))  pool::poolClose(vb_pool)
 })
 
-u5_rast <- tryCatch(terra::rast(WORLDPOP_FILE),
-                    error = function(e) { message('WorldPop raster not loaded (', WORLDPOP_FILE, '): ', conditionMessage(e)); NULL })

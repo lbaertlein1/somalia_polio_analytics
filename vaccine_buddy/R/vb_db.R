@@ -161,6 +161,65 @@ vb_load_entries <- function(date_from, date_to, bbox) {
   d
 }
 
+# --- GTS track points (saved by .gts_day(), R/gts.R) -----------------------------
+
+#' When a round's day was last read from GTS: list(pulled_at, n_points), or NULL if never.
+vb_gts_day_status <- function(round_id, day) {
+  d <- .q('SELECT pulled_at, n_points FROM gts_days WHERE round_id = $1 AND day = $2', list(as.integer(round_id), as.Date(day)))
+  if (nrow(d) == 0) NULL else list(pulled_at = d$pulled_at[1], n_points = d$n_points[1])
+}
+
+#' When the VM last saved any day of a round from GTS (POSIXct, NA if never).
+vb_gts_last_pull <- function(round_id) {
+  .q('SELECT max(pulled_at) AS t FROM gts_days WHERE round_id = $1', list(as.integer(round_id)))$t[1]
+}
+
+#' A round's saved points between two times, in the shape .gts_day() returns.
+vb_gts_load_points <- function(round_id, from, to) {
+  d <- .q('SELECT point_id, device_id, team_name, ts, lon, lat, accuracy_m, speed_mps, tgt_id, valid
+           FROM gts_points WHERE round_id = $1 AND ts >= $2 AND ts < $3 ORDER BY device_id, ts',
+          list(as.integer(round_id), from, to))
+  d$point_id <- as.numeric(d$point_id)
+  d$ts <- lubridate::with_tz(d$ts, ODK_TZ)
+  d
+}
+
+#' Replace a round's saved points between two times (one Somalia day) with
+#' `pts` (.gts_day() rows, may be NULL / empty), and record the day as read now.
+vb_gts_save_day <- function(round_id, day, from, to, pts) {
+  pool::poolWithTransaction(vb_pool, function(con) {
+    DBI::dbExecute(con, 'DELETE FROM gts_points WHERE round_id = $1 AND ts >= $2 AND ts < $3', list(as.integer(round_id), from, to))
+    n <- if (is.null(pts)) 0L else nrow(pts)
+    if (n) DBI::dbAppendTable(con, 'gts_points', data.frame(
+      round_id = as.integer(round_id), point_id = as.numeric(pts$point_id), device_id = pts$device_id, team_name = pts$team_name,
+      ts = pts$ts, lon = pts$lon, lat = pts$lat, accuracy_m = pts$accuracy_m, speed_mps = pts$speed_mps,
+      tgt_id = pts$tgt_id, valid = pts$valid))
+    DBI::dbExecute(con, 'INSERT INTO gts_days (round_id, day, pulled_at, n_points) VALUES ($1, $2, NOW(), $3)
+                         ON CONFLICT (round_id, day) DO UPDATE SET pulled_at = NOW(), n_points = EXCLUDED.n_points',
+                   list(as.integer(round_id), as.Date(day), n))
+  })
+}
+
+#' Save rows exactly as read from the GTS API (all fields, as JSON) into
+#' gts_raw; a row already saved is replaced (late edits). source: 'track',
+#' 'raw_track' or 'odk_<form_id>'; ts_col: the row's time field.
+vb_gts_save_raw <- function(round_id, source, rows, ts_col) {
+  if (is.null(rows) || NROW(rows) == 0) return(0L)
+  rows <- rows[!duplicated(rows$id), , drop = FALSE]
+  js <- character(0); tc <- textConnection('js', 'w', local = TRUE)   # one JSON object per row, in one pass
+  jsonlite::stream_out(rows, tc, verbose = FALSE, na = 'null', digits = NA); close(tc)
+  df <- data.frame(round_id = as.integer(round_id), source = source, id = as.numeric(rows$id),
+                   ts = .gts_time(rows[[ts_col]]), data = js, stringsAsFactors = FALSE)
+  pool::poolWithTransaction(vb_pool, function(con) {
+    DBI::dbExecute(con, 'CREATE TEMP TABLE IF NOT EXISTS gts_raw_in (round_id int, source text, id bigint, ts timestamptz, data text) ON COMMIT DROP')
+    DBI::dbAppendTable(con, 'gts_raw_in', df)
+    DBI::dbExecute(con, 'INSERT INTO gts_raw (round_id, source, id, ts, data)
+                         SELECT round_id, source, id, ts, data::jsonb FROM gts_raw_in
+                         ON CONFLICT (round_id, source, id) DO UPDATE SET ts = EXCLUDED.ts, data = EXCLUDED.data, saved_at = NOW()')
+  })
+  nrow(df)
+}
+
 #' Local place names (R/place_names.R) within a bounding box, plus 1 km.
 vb_load_place_names <- function(bbox) {
   .q('SELECT name, lon, lat FROM vb_place_names WHERE lon BETWEEN $1 AND $2 AND lat BETWEEN $3 AND $4',
@@ -175,8 +234,9 @@ vb_sync_status <- function() {
                   AND finished_at > COALESCE((SELECT max(finished_at) FROM vb_sync_log WHERE status = 'ok'), '-infinity')
                   ORDER BY finished_at DESC LIMIT 1")
   stored <- .q('SELECT COUNT(*)::int AS n, max(ts) AS latest FROM vb_entries')
+  names <- .q('SELECT COUNT(*)::int AS n FROM vb_place_names')
   list(last_ok = last_ok, last_err = last_err, n_rows = stored$n, latest_ts = stored$latest,
-       pending = vb_pending_request())
+       n_place_names = names$n, pending = vb_pending_request())
 }
 
 # --- Update requests (the app asks; the VM's every-minute job does the work) ---
@@ -217,51 +277,61 @@ vb_last_request_stale <- function() {
 # it switches it off (is_active), so messages already sent still point at
 # a real row.
 
-#' The district's supervisors, one per health area: supervisor_id,
-#' health_area_name, supervisor_name, phone.
+#' The district's message recipients -- several per health area allowed
+#' (e.g. the district's FETP, MoH and task force contacts on every health
+#' area): supervisor_id, district_name, health_area_name, supervisor_name,
+#' phone.
 vb_get_supervisors <- function(campaign_id, district_name) {
-  .q("SELECT DISTINCT ON (health_area_name) supervisor_id, district_name, health_area_name, supervisor_name, phone
+  .q("SELECT supervisor_id, district_name, health_area_name, supervisor_name, phone
       FROM supervisors WHERE campaign_id = $1 AND district_name = $2 AND is_active
-      ORDER BY health_area_name, updated_at DESC", list(as.integer(campaign_id), district_name))
+      ORDER BY health_area_name, supervisor_name, supervisor_id", list(as.integer(campaign_id), district_name))
 }
 
-#' Set the supervisor of each health area in `df` (health_area_name,
-#' supervisor_name, phone); an empty name and phone removes it.
-vb_set_supervisors <- function(campaign_id, district_name, df, user) {
+#' Set the recipients of each health area in `health_areas` to exactly the
+#' rows of `df` (health_area_name, supervisor_name, phone) for it: rows
+#' with neither name nor phone are skipped, a health area with no rows left
+#' gets no messages. A person is kept by their phone (stored in
+#' international form, as the WhatsApp link needs it): their row is updated
+#' or switched back on; recipients no longer listed are switched off
+#' (is_active), so messages already sent still point at a real row.
+# A character vector as a Postgres text[] literal ('{"a","b"}'), for = ANY($n::text[])
+.pg_array <- function(x) if (length(x) == 0) '{}' else paste0('{', paste0('"', gsub('(["\\\\])', '\\\\\\1', x), '"', collapse = ','), '}')
+
+vb_set_supervisors <- function(campaign_id, district_name, df, user, health_areas = base::unique(df$health_area_name)) {
   cid <- as.integer(campaign_id)
+  df$supervisor_name <- trimws(dplyr::coalesce(as.character(df$supervisor_name), ''))
+  df$phone <- trimws(dplyr::coalesce(as.character(df$phone), ''))
+  df$phone <- ifelse(is_group(df$phone), 'group', normalize_phone(df$phone))   # 'group': the district's WhatsApp group
+  df <- df[nzchar(df$supervisor_name) | nzchar(df$phone), ]
   pool::poolWithTransaction(vb_pool, function(con) {
-    for (i in seq_len(nrow(df))) {
-      # the phone in international form, as the WhatsApp link needs it (the
-      # Supervisors table then shows it that way)
-      h <- df$health_area_name[i]; name <- trimws(df$supervisor_name[i]); phone <- normalize_phone(trimws(df$phone[i]))
-      on <- nzchar(name) || nzchar(phone)
-      # the health area's row: one that already has this phone (so a phone
-      # never clashes with an older row of the health area), else its
-      # active one, else its latest
-      id <- DBI::dbGetQuery(con, 'SELECT supervisor_id FROM supervisors WHERE campaign_id = $1 AND district_name = $2
-                                  AND health_area_name = $3 ORDER BY (phone = $4) DESC, is_active DESC, updated_at DESC LIMIT 1',
-                            list(cid, district_name, h, phone))$supervisor_id
-      if (length(id)) {
-        DBI::dbExecute(con, 'UPDATE supervisors SET supervisor_name = $1, phone = $2, is_active = $3, updated_by = $4,
-                               updated_at = NOW() WHERE supervisor_id = $5', list(name, phone, on, user, id))
-        # any older rows of the health area (from before one per health area) off
-        DBI::dbExecute(con, 'UPDATE supervisors SET is_active = FALSE WHERE campaign_id = $1 AND district_name = $2
-                             AND health_area_name = $3 AND supervisor_id <> $4 AND is_active', list(cid, district_name, h, id))
-      } else if (on) {
-        DBI::dbExecute(con, 'INSERT INTO supervisors (campaign_id, district_name, health_area_name, supervisor_name, phone, updated_by)
-                             VALUES ($1, $2, $3, $4, $5, $6)', list(cid, district_name, h, name, phone, user))
+    for (h in health_areas) {
+      rows <- df[df$health_area_name %in% h, ]
+      rows <- rows[!duplicated(rows$phone), ]   # one row per phone in a health area
+      # no longer listed: off
+      DBI::dbExecute(con, 'UPDATE supervisors SET is_active = FALSE, updated_by = $4, updated_at = NOW()
+                           WHERE campaign_id = $1 AND district_name = $2 AND health_area_name = $3 AND is_active
+                           AND NOT (phone = ANY($5::text[]))', list(cid, district_name, h, user, .pg_array(rows$phone)))
+      for (i in seq_len(nrow(rows))) {
+        id <- DBI::dbGetQuery(con, 'SELECT supervisor_id FROM supervisors WHERE campaign_id = $1 AND district_name = $2
+                                    AND health_area_name = $3 AND phone = $4 ORDER BY is_active DESC, updated_at DESC LIMIT 1',
+                              list(cid, district_name, h, rows$phone[i]))$supervisor_id
+        if (length(id)) DBI::dbExecute(con, 'UPDATE supervisors SET supervisor_name = $1, is_active = TRUE, updated_by = $2,
+                                             updated_at = NOW() WHERE supervisor_id = $3', list(rows$supervisor_name[i], user, id))
+        else DBI::dbExecute(con, 'INSERT INTO supervisors (campaign_id, district_name, health_area_name, supervisor_name, phone, updated_by)
+                                  VALUES ($1, $2, $3, $4, $5, $6)', list(cid, district_name, h, rows$supervisor_name[i], rows$phone[i], user))
       }
     }
   })
 }
 
-#' Campaigns with supervisors for a district: campaign_id, n.
+#' Campaigns with district recipients for a district: campaign_id, n.
 vb_supervisor_campaigns <- function(district_name) {
-  .q('SELECT campaign_id, COUNT(DISTINCT health_area_name)::int AS n FROM supervisors
-      WHERE district_name = $1 AND is_active GROUP BY campaign_id', list(district_name))
+  # district recipients (health area '': people and the WhatsApp group)
+  .q("SELECT campaign_id, COUNT(*)::int AS n FROM supervisors
+      WHERE district_name = $1 AND is_active AND health_area_name = '' GROUP BY campaign_id", list(district_name))
 }
 
-#' Copy a district's supervisors from an earlier campaign (one per health area).
+#' Copy a district's recipients from an earlier campaign.
 vb_copy_supervisors <- function(from_campaign_id, to_campaign_id, district_name, user) {
   d <- vb_get_supervisors(from_campaign_id, district_name)
   vb_set_supervisors(to_campaign_id, district_name, d[, c('health_area_name', 'supervisor_name', 'phone')], user)
@@ -304,7 +374,8 @@ vb_save_run <- function(campaign_id, campaign_name, district_name, data_from, da
 }
 
 vb_get_runs <- function(campaign_id, district_name) {
-  .q("SELECT r.run_id, r.data_from, r.data_to, r.created_by, r.created_at,
+  # source: 'gts_geocoverage' for a GTS coverage record (Send screen), else a missed places list
+  .q("SELECT r.run_id, r.data_from, r.data_to, r.created_by, r.created_at, r.params->>'source' AS source,
              (SELECT COUNT(*)::int FROM missed_places p WHERE p.run_id = r.run_id) AS n_places
       FROM analysis_runs r WHERE r.campaign_id = $1 AND r.district_name = $2
       ORDER BY r.created_at DESC", list(as.integer(campaign_id), district_name))
@@ -383,16 +454,17 @@ vb_get_pdf <- function(run_id, health_area_name) {
 
 # --- Dispatches ---------------------------------------------------------------
 
-#' Create (or refresh) the dispatch for each supervisor of a run. One
-#' already sent is left as it was sent. `msgs` has supervisor_id,
-#' supervisor_name, phone, token, message.
+#' Create (or refresh) the dispatch for each recipient of a run. The message
+#' always follows the current settings (map links, language), also for one
+#' already sent, so "Send again" sends what is on screen; send_clicked_at
+#' keeps when it was last sent. `msgs` has supervisor_id, supervisor_name,
+#' phone, token, message.
 vb_upsert_dispatches <- function(run_id, msgs, user) {
   for (i in seq_len(nrow(msgs))) {
     .x('INSERT INTO dispatches (run_id, supervisor_id, token, supervisor_name, phone, message, created_by)
         VALUES ($1, $2, $3, $4, $5, $6, $7)
         ON CONFLICT (run_id, supervisor_id) DO UPDATE SET
-          supervisor_name = EXCLUDED.supervisor_name, phone = EXCLUDED.phone, message = EXCLUDED.message
-        WHERE dispatches.send_clicked_at IS NULL',
+          supervisor_name = EXCLUDED.supervisor_name, phone = EXCLUDED.phone, message = EXCLUDED.message',
        list(as.integer(run_id), as.integer(msgs$supervisor_id[i]), msgs$token[i], msgs$supervisor_name[i],
             msgs$phone[i], msgs$message[i], user))
   }

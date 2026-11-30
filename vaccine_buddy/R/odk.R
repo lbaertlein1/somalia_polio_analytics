@@ -16,6 +16,10 @@
 #
 # Only needs DBI, RPostgres, ruODK and lubridate, so the cron job can run
 # on the database VM without the app's spatial packages.
+#
+# Since Nov 2026 the app reads Vaccine Buddy tracks from GTS (R/gts.R), so
+# odk_sync() refreshes only the local place names unless asked for the
+# tracks too (tracks = TRUE; scripts/sync_odk.R --tracks).
 # =============================================================================
 
 SYNC_LOCK_ID <- 7311001   # pg advisory lock key for odk_sync()
@@ -106,11 +110,12 @@ odk_to_rows <- function(raw) {
   as.integer(n)
 }
 
-#' Bring the database up to date with ODK. `con` is a plain DBI connection
-#' to the vaccine_buddy database. full = TRUE re-pulls everything (new rows
-#' are still only added once). Returns list(status, n_uploads,
-#' n_new_entries, message).
-odk_sync <- function(con, triggered_by = 'manual', full = FALSE) {
+#' Bring the database up to date with ODK: local place names, and with
+#' tracks = TRUE the Vaccine Buddy uploads too. `con` is a plain DBI
+#' connection to the vaccine_buddy database. full = TRUE re-pulls every
+#' upload (new rows are still only added once). Returns list(status,
+#' n_uploads, n_new_entries, message).
+odk_sync <- function(con, triggered_by = 'manual', full = FALSE, tracks = FALSE) {
   got_lock <- DBI::dbGetQuery(con, 'SELECT pg_try_advisory_lock($1) AS ok', list(SYNC_LOCK_ID))$ok
   if (!isTRUE(got_lock))
     return(list(status = 'busy', n_uploads = 0L, n_new_entries = 0L,
@@ -123,16 +128,22 @@ odk_sync <- function(con, triggered_by = 'manual', full = FALSE) {
                             list(if (is.null(since)) as.POSIXct(NA) else since, triggered_by))$id
 
   res <- tryCatch({
-    rows <- odk_to_rows(odk_pull_since(since))
-    DBI::dbWithTransaction(con, {
-      n_subs <- .insert_new(con, 'vb_submissions', rows$subs)
-      n_ent  <- .insert_new(con, 'vb_entries', rows$entries)
-    })
-    # Local place names from campaign monitoring (R/place_names.R); a
-    # failure here doesn't fail the Vaccine Buddy update.
-    places_msg <- tryCatch(place_names_sync(con), error = function(e) paste('Place names not updated:', conditionMessage(e)))
-    list(status = 'ok', n_uploads = n_subs, n_new_entries = n_ent,
-         message = sprintf('%s new uploads, %s new log rows. %s', format(n_subs, big.mark = ','), format(n_ent, big.mark = ','), places_msg))
+    n_subs <- n_ent <- 0L
+    if (tracks) {
+      rows <- odk_to_rows(odk_pull_since(since))
+      DBI::dbWithTransaction(con, {
+        n_subs <- .insert_new(con, 'vb_submissions', rows$subs)
+        n_ent  <- .insert_new(con, 'vb_entries', rows$entries)
+      })
+    }
+    # Local place names from campaign monitoring (R/place_names.R). With
+    # tracks, a failure here doesn't fail the Vaccine Buddy update; on its
+    # own, it's the update's result.
+    if (tracks) {
+      places_msg <- tryCatch(place_names_sync(con), error = function(e) paste('Place names not updated:', conditionMessage(e)))
+      list(status = 'ok', n_uploads = n_subs, n_new_entries = n_ent,
+           message = sprintf('%s new uploads, %s new log rows. %s', format(n_subs, big.mark = ','), format(n_ent, big.mark = ','), places_msg))
+    } else list(status = 'ok', n_uploads = 0L, n_new_entries = 0L, message = place_names_sync(con))
   }, error = function(e) list(status = 'error', n_uploads = 0L, n_new_entries = 0L, message = conditionMessage(e)))
 
   DBI::dbExecute(con, 'UPDATE vb_sync_log SET finished_at = NOW(), status = $1, n_uploads = $2, n_new_entries = $3, message = $4

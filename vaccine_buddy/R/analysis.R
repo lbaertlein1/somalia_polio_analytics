@@ -142,20 +142,87 @@ infer_health_areas <- function(district, pings, params) {
   }
 
   # Named the way most of its teams' points spell it
-  nm <-dplyr::distinct(dplyr::arrange(dplyr::count(p[p$key %in% keys, ], key, ha_name), dplyr::desc(n)), key, .keep_all = TRUE)
+  nm <- dplyr::distinct(dplyr::arrange(dplyr::count(p[p$key %in% keys, ], key, ha_name), dplyr::desc(n)), key, .keep_all = TRUE)
   ha$health_area <- make.unique(nm$ha_name[match(ha$key, nm$key)], sep = ' ')
   ha$district_name <- district$district_name[1]
   sf::st_make_valid(sf::st_transform(ha[, c('district_name', 'health_area')], 4326))
 }
 
-#' The health areas (indexes into `ha_names`) a team's name points to,
-#' allowing for spelling differences (MOGADISHO / Mogadishu, SHUUFAC /
-#' Shufac): the equally best matches, or none.
+# Team codes start with their district's code ("HDN_TALEH_CS_T3": Hodan).
+# These are the codes the field teams use, not GTS's grid codes (BAN-GAR-...).
+TEAM_DISTRICT_CODES <- c(ADA = 'Abdul Aziz', BDB = 'Bondere', DRS = 'Darusalam', DRK = 'Dharkenly', DYN = 'Danyile',
+                         GRB = 'Garasbaley', GBY = 'Gubadley', HDN = 'Hodan', HJB = 'Hamar Jabjab', HLW = 'Heliwa',
+                         HMW = 'Hamar Weyn', HWL = 'Hawal Wadag', KDA = 'Kahda', KRN = 'Karan', WDR = 'Wadajir',
+                         SBS = 'Shibis', SHN = 'Shangani', WBR = 'Waberi', WTN = 'Warta Nabada', YQA = 'Yaqshid', YAQ = 'Yaqshid')
+
+# Codes their name can't settle (SIA 2026 R1, 11-29): best guess from the
+# name and where the code's teams worked. Every team number of the code.
+TEAM_CODE_HOMES <- data.frame(
+  code        = c('HDN_OCTOBER_TAMAM_CS', 'WDR_MADINA_CS', 'KRN_BULOMAXAY_CS', 'KRN_NAGEYLE_HC', 'KRN_NAGEYLE_CS', 'WDR_OMARGARARE_CS'),
+  district    = c('Hodan', 'Wadajir', 'Karan', 'Karan', 'Karan', 'Kahda'),
+  health_area = c('Tamaam Hospital (October TAMAM)', 'Madina Hospital', 'Buulamaaxay Coordination Site', 'Nageeyle HC',
+                  'Nageyle Health Center', 'Cumar Garare'))
+.code_of <- function(team) sub('[_-]T[0-9]+.*$', '', toupper(trimws(team)))
+
+#' A team code's district: TEAM_CODE_HOMES, else from its prefix (NA if the prefix isn't a known code).
+team_code_district <- function(team) {
+  fixed <- TEAM_CODE_HOMES$district[match(.code_of(team), TEAM_CODE_HOMES$code)]
+  ifelse(is.na(fixed), unname(TEAM_DISTRICT_CODES[toupper(sub('_.*$', '', trimws(team)))]), fixed)
+}
+
+# Kind of site a code or health area name is: 'hos' / 'hc' / 'cs' (NA: can't tell)
+.site_type <- function(x) {
+  x <- tolower(x)
+  ifelse(grepl('hospital|districthos|(^|[^a-z])d?hos([^a-z]|$)|(^|[^a-z])mch([^a-z]|$)', x), 'hos',
+         ifelse(grepl('health cent|(^|[^a-z])hc$|(^|[^a-z])hc[^a-z]', x), 'hc',
+                ifelse(grepl('coordination|(^|[^a-z])cs([^a-z]|$)|site', x), 'cs', NA_character_)))
+}
+# A name's distinctive part: lower case, no site-type words, digits kept ("Shimbirale site 4" -> "shimbirale4")
+.site_key <- function(x) {
+  x <- tolower(x)
+  x <- gsub('health cent(er|re)|coordination site|cordination site|district hospital|hospital|centre|center', ' ', x)
+  for (i in 1:2) x <- gsub('(^|[^a-z])(d?hos|hc|cs|sc|mch|phu|site)([^a-z]|$)', ' ', x)
+  # Somali spellings: Ceel / El, Cumar / Omar, Saddex / Sadax = 3, Labaad = 2aad
+  x <- gsub('ceel', 'el', gsub('cumar', 'omar', gsub('sad+a?x', '3', gsub('labaad', '2aad', x))))
+  gsub('hospital|site|district|dhos$|hos$', '', gsub('[^a-z0-9]', '', x))
+}
+# The keys a health area name can be matched on: the whole name, the part in
+# brackets, and each longer word ("Hormuud Madina" -> hormuudmadina, hormuud, madina)
+.site_keys <- function(h) {
+  w <- strsplit(gsub('[(][^)]*[)]', ' ', h), '[^A-Za-z0-9]+')[[1]]
+  ks <- base::unique(c(.site_key(h), .site_key(regmatches(h, regexpr('[(][^)]*[)]', h))), vapply(w, .site_key, '')))
+  ks[nchar(ks) >= 4 | ks == .site_key(h)]
+}
+
+#' The health areas (indexes into `ha_names`) a team's code points to
+#' ("HDN_TALEH_CS_T3" -> Taleeh, "KDA_MAKAHOSPITAL_HC" -> Makkah Hospital):
+#' spelling differences allowed, a name in brackets counts too ("Adan Adde
+#' Private Hospital (Tiitiney)"), the site type (HC / CS / hospital) and a
+#' site number must agree. The equally best matches, or none.
 .name_match <- function(team, ha_names) {
-  k <- .team_key(team); ha_keys <- .ha_key(ha_names)
-  if (nchar(k) < 3 || !any(nzchar(ha_keys))) return(integer(0))
-  d <- utils::adist(k, ha_keys)[1, ] / pmax(nchar(k), nchar(ha_keys))
-  if (min(d) <= 0.3) which(d == min(d)) else integer(0)
+  code <- .code_of(team)
+  k <- match(code, TEAM_CODE_HOMES$code)
+  if (!is.na(k)) return(which(ha_names == TEAM_CODE_HOMES$health_area[k]))
+  if (!is.na(team_code_district(code))) code <- sub('^[^_]*_', '', code)       # drop the district prefix
+  kc <- .site_key(code); tc <- .site_type(code)
+  if (nchar(kc) < 2 || !length(ha_names)) return(integer(0))
+  num <- function(k) sub('^.*?([0-9]+)$', '\\1', k, perl = TRUE)
+  sc <- vapply(ha_names, function(h) {
+    ks <- .site_keys(h)
+    whole <- c(.site_key(h), .site_key(regmatches(h, regexpr('[(][^)]*[)]', h))))
+    ks <- ks[nzchar(ks)]
+    if (!length(ks)) return(1)
+    min(vapply(ks, function(k) {
+      d <- if (grepl(k, kc, fixed = TRUE) || grepl(kc, k, fixed = TRUE)) 0.1 * (1 - min(nchar(k), nchar(kc)) / max(nchar(k), nchar(kc)))
+           else utils::adist(kc, k)[1, 1] / max(nchar(kc), nchar(k))
+      if (grepl('[0-9]$', kc) && grepl('[0-9]$', k) && num(kc) != num(k)) d <- d + 0.3   # site 1 vs site 2
+      if (!k %in% whole) d <- d + 0.05                                                    # one word of the name only
+      d
+    }, 1))
+  }, 1)
+  th <- .site_type(ha_names)
+  if (!is.na(tc)) sc <- sc + ifelse(is.na(th), 0.03, ifelse(tc != th, 0.15, 0))
+  if (min(sc) <= 0.5) which(sc <= min(sc) + 1e-9) else integer(0)
 }
 
 #' Each team's role in a campaign: the admin's choice (vb_get_team_roles(),

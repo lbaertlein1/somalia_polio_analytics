@@ -28,12 +28,15 @@
 
 #' One health area's missed places as KML: each place's area (one placemark
 #' per polygon part -- My Maps doesn't import multi-geometries) and its
-#' numbered navigation point with a directions link; the health area
-#' boundary, if drawn, as a line. No GPS tracks: they'd make the map slow
-#' to load on a phone. Returns the KML text.
-places_kml <- function(places, title, ha_poly = NULL) {
+#' numbered navigation point with its team and a directions link; the
+#' health area boundary, if drawn, as a thick line, and its team areas
+#' (`ta_poly`: sf with team_area), if drawn, as thinner named lines. No GPS
+#' tracks: they'd make the map slow to load on a phone. Returns the KML text.
+places_kml <- function(places, title, ha_poly = NULL, ta_poly = NULL) {
   p <- places[order(places$place_no), ]
-  team <- ifelse(is.na(p$assigned_team), '', paste0('<br>Team: ', .xml(team_label(p$assigned_team))))
+  team <- ifelse(is.na(p$assigned_team), '',
+                 paste0(ifelse(p$team_source %in% 'nearest carrier', '<br>Team that passed closest: ', '<br>Team: '),
+                        .xml(team_label(p$assigned_team))))
   areas <- unlist(lapply(seq_len(nrow(p)), function(i) {
     parts <- sf::st_cast(sf::st_sfc(p$outline[[i]], crs = 4326), 'POLYGON')
     vapply(seq_along(parts), function(j) sprintf(
@@ -50,13 +53,21 @@ places_kml <- function(places, title, ha_poly = NULL) {
       '<Placemark><name>Health area boundary</name><styleUrl>#border</styleUrl><LineString><coordinates>%s</coordinates></LineString></Placemark>',
       .kml_outer(rings[j])), '')
   }
+  # Team areas: each one's outer rings, named, so tapping a line shows the team
+  teams <- if (!is.null(ta_poly) && nrow(ta_poly) > 0) unlist(lapply(seq_len(nrow(ta_poly)), function(i) {
+    rings <- sf::st_cast(sf::st_cast(sf::st_geometry(ta_poly)[i], 'MULTIPOLYGON'), 'POLYGON')
+    vapply(seq_along(rings), function(j) sprintf(
+      '<Placemark><name>%s</name><styleUrl>#team</styleUrl><LineString><coordinates>%s</coordinates></LineString></Placemark>',
+      .xml(team_label(ta_poly$team_area[i])), .kml_outer(rings[j])), '')
+  }))
   paste0(
     '<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document>',
     '<name>', .xml(title), '</name>',
     '<Style id="area"><LineStyle><color>ff1d1d7f</color><width>2</width></LineStyle><PolyStyle><color>662626dc</color></PolyStyle></Style>',
     '<Style id="point"><IconStyle><color>ff2626dc</color></IconStyle></Style>',
     '<Style id="border"><LineStyle><color>ff2a170f</color><width>3</width></LineStyle></Style>',
-    paste(c(border, areas, points), collapse = '\n'),
+    '<Style id="team"><LineStyle><color>ff887b0d</color><width>1.5</width></LineStyle></Style>',
+    paste(c(border, teams, areas, points), collapse = '\n'),
     '</Document></kml>\n')
 }
 
@@ -141,7 +152,7 @@ places_pdf <- function(places, file, title, subtitle, ha_poly = NULL, size = 'A1
     e <- as.vector(terra::ext(tiles))
     map <- map + ggplot2::annotation_raster(pic, xmin = e[['xmin']], xmax = e[['xmax']], ymin = e[['ymin']], ymax = e[['ymax']])
   }
-  # Other teams in blue, the health area's own teams in orange on top
+  # Other teams in cyan, the health area's own teams in magenta on top
   if (!is.null(tracks) && nrow(tracks) > 0) {
     tl <- sf::st_transform(tracks, 3857)
     map <- map + ggplot2::geom_sf(data = tl[!tl$mine, ], colour = TRACK_LINE, linewidth = 0.35 * s, alpha = 0.8) +
