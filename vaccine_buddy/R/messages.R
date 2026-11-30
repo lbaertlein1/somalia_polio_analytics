@@ -60,7 +60,7 @@ MSG_TEXT <- list(
     day_1       = 'Campaign day 1, %s',                                   # date
     intro_ta    = 'On the map:\n1. Select \'valid tracks\' in the layers menu to view team GPS tracks\n2. Select \'Display selected data only\' to see which teams went outside the boundary',
     reporting   = 'Reporting: %d of %d teams every day (%s%%)',           # teams, expected, percent
-    not_rep     = 'Not reported: %s',                                     # "T3 (day 2); T7 (days 1, 2)"
+    not_rep     = '\U0001F534 Not reported: %s',                                     # "T3 (day 2); T7 (days 1, 2)"
     geo_cum     = 'Geo coverage: %s%%',                                   # percent
     out_dist    = 'Mostly outside the district: %s',                      # teams
     out_ha      = '\U0001F534 Mostly outside the health area: %s',                   # teams
@@ -85,7 +85,7 @@ MSG_TEXT <- list(
     day_1       = 'Maalinta 1aad ee ololaha, %s',
     intro_ta    = 'Khariidadda:\n1. Ka dooro \'valid tracks\' liiska lakabyada (layers) si aad u aragto raadadka GPS-ka kooxaha\n2. Dooro \'Display selected data only\' si aad u aragto kooxaha ka baxay xadka',
     reporting   = 'Warbixinta: %d ka mid ah %d kooxood ayaa soo diray maalin kasta (%s%%)',
-    not_rep     = 'Kooxaha aan soo dirin: %s',
+    not_rep     = '\U0001F534 Kooxaha aan soo dirin: %s',
     geo_cum     = 'Daboolka juquraafi: %s%%',
     out_dist    = 'Inta badan waxay ka shaqeeyeen meel ka baxsan degmada: %s',
     out_ha      = '\U0001F534 Inta badan waxay ka shaqeeyeen meel ka baxsan aagga caafimaadka: %s',
@@ -124,7 +124,7 @@ district_message <- function(district, data_to, areas, lang = 'en', source = 'gt
         sprintf(t$reporting, x$teams_all_days, x$teams_expected,
                 if (x$teams_expected > 0) as.character(round(100 * x$teams_all_days / x$teams_expected)) else '–'),
         opt(t$not_rep, gsub('\\bday ', paste0(t$day_w, ' '), gsub('\\bdays ', paste0(t$days_w, ' '), x$missing))),   # "T3 (day 2)"
-        sprintf(t$geo_cum, fmt_geo(x$geo_pct)),
+        paste0(if (!is.na(x$geo_pct) && x$geo_pct < 25) '\U0001F534 ' else '', sprintf(t$geo_cum, fmt_geo(x$geo_pct))),   # red under 25%
         opt(t$out_dist, x$out_district),
         opt(t$out_ha, x$out_ha))
       paste(c(sprintf('• *%s*', x$health_area), stats::na.omit(body), sprintf(t$map, link[i])), collapse = '\n')
