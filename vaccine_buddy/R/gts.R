@@ -176,9 +176,9 @@ gts_round_dates <- function(round_id) {
 }
 
 #' GTS's geocoverage for every health area of a district, cumulative over the
-#' round so far: data.frame(health_area, gts_id, visited, cells, geo_pct,
-#' teams, has_data). `round`: gts_round_for().
-gts_geocoverage <- function(round, district) {
+#' round so far (or up to the Somalia date `to`): data.frame(health_area, gts_id,
+#' visited, cells, geo_pct, teams, has_data). `round`: gts_round_for().
+gts_geocoverage <- function(round, district, to = NULL) {
   L <- .gts_layers(round$round_id)
   did <- L$districts$id[match(district, L$districts$label)]
   if (is.na(did)) stop('District "', district, '" not found in GTS round ', round$round_id, '.')
@@ -190,7 +190,9 @@ gts_geocoverage <- function(round, district) {
   ind_val <- function(inds, id, rows) {
     k <- which(inds$id == id); if (!length(k)) return(0)
     d <- inds$days[[k]]; if (NROW(d) == 0) return(0)
-    sum(d$val[rows(d)], na.rm = TRUE)
+    keep <- rows(d)
+    if (!is.null(to)) keep <- keep & (is.na(d$d) | as.Date(substr(d$d, 1, 10)) <= as.Date(to))   # daily rows up to `to`
+    sum(d$val[keep], na.rm = TRUE)
   }
   out <- do.call(rbind, lapply(seq_along(x$f_id), function(i) {
     inds <- x$inds[[i]]

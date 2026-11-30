@@ -53,7 +53,17 @@ MSG_TEXT <- list(
     no_missed   = 'No Missed Places Remaining',
     place_1     = '1 Missed Place',
     places_n    = '%d Missed Places',                                     # number
-    link_later  = '(map link to come)'
+    link_later  = '(map link to come)',
+    # team checks message (from 30 Nov 2026)
+    title_ta    = 'Vaccine Buddy team checks – %s district',         # district
+    days_to     = 'Campaign days 1–%d, up to %s',                    # last day number, date
+    day_1       = 'Campaign day 1, %s',                                   # date
+    reporting   = 'Reporting: %d of %d teams every day (%s%%)',           # teams, expected, percent
+    not_rep     = 'Not reported: %s',                                     # "T3 (day 2); T7 (days 1, 2)"
+    geo_cum     = 'Geo coverage: %s%%',                                   # percent
+    out_dist    = 'Mostly outside the district: %s',                      # teams
+    out_ha      = 'Mostly outside the health area: %s',                   # teams
+    map         = 'Map: %s'                                               # link
   ),
   so = list(
     title       = 'Meelaha la seegay \u2013 degmada %s',
@@ -70,6 +80,9 @@ MSG_TEXT <- list(
     link_later  = '(link-ga khariidadda wuu soo socdaa)'
   )
 )
+# The team checks lines have no Somali yet: Somali messages use the English
+# for them until a Somali speaker provides the wording.
+MSG_TEXT$so <- utils::modifyList(MSG_TEXT$en, MSG_TEXT$so)
 
 #' Geocoverage as GTS shows it: a whole percent ("1%" for 0.6%).
 fmt_geo <- function(pct) ifelse(is.na(pct), '\u2013', as.character(round(pct)))
@@ -84,10 +97,33 @@ fmt_geo <- function(pct) ifelse(is.na(pct), '\u2013', as.character(round(pct)))
 #' `source` 'mymaps' (kept for later): missed places counts, and a Google My
 #' Maps map for health areas with missed places; `areas`:
 #' data.frame(health_area, n_places, has_data, url).
-district_message <- function(district, data_to, areas, lang = 'en', source = 'gts') {
+district_message <- function(district, data_to, areas, lang = 'en', source = 'gts', upto = NA) {
   t <- MSG_TEXT[[lang]]
   a <- areas[order(areas$health_area), ]
   link <- ifelse(is.na(a$url), t$link_later, a$url)
+  # Team checks (ta_send_summary() columns, Send's records from 30 Nov 2026): per health
+  # area its reporting, missing teams, cumulative geo coverage, teams working mostly outside
+  if ('teams_expected' %in% names(a)) {
+    opt <- function(fmt, x) ifelse(is.na(x) | !nzchar(x), NA_character_, sprintf(fmt, x))
+    blocks <- vapply(seq_len(nrow(a)), function(i) {
+      x <- a[i, ]
+      body <- if (!x$has_data %in% TRUE) t$no_gps else c(
+        sprintf(t$reporting, x$teams_all_days, x$teams_expected,
+                if (x$teams_expected > 0) as.character(round(100 * x$teams_all_days / x$teams_expected)) else '–'),
+        opt(t$not_rep, x$missing),
+        sprintf(t$geo_cum, fmt_geo(x$geo_pct)),
+        opt(t$out_dist, x$out_district),
+        opt(t$out_ha, x$out_ha))
+      paste(c(sprintf('• *%s*', x$health_area), stats::na.omit(body), sprintf(t$map, link[i])), collapse = '\n')
+    }, '')
+    d <- as.Date(data_to)
+    return(paste(c(
+      sprintf(t$title_ta, district),
+      if (is.na(upto) || upto <= 1) sprintf(t$day_1, format(d, t$date_format)) else sprintf(t$days_to, as.integer(upto), format(d, t$date_format)),
+      '',
+      paste(blocks, collapse = '\n────────\n')
+    ), collapse = '\n'))
+  }
   if (source == 'gts') {
     status <- ifelse(!a$has_data %in% TRUE, t$no_gps, sprintf(t$geo, fmt_geo(a$geo_pct)))
     with_link <- rep(TRUE, nrow(a))

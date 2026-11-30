@@ -451,3 +451,54 @@ team_analytics <- function(pts, grid, ha, ta, district, day1, plan_days, roles, 
 }
 
 `%|0%` <- function(a, b) ifelse(is.na(a), b, a)
+
+# --- District message (Admin > Send) ---------------------------------------------------
+SEND_MIN_POINTS <- 30    # teams with fewer valid points to date are not listed as working outside
+SEND_MOSTLY     <- 0.5   # "mostly outside": more than this share of a team's valid points to date
+
+#' Per health area of one district's checks (`r`, an element of
+#' ta_round()$results), days 1..`upto` (campaign day number): data.frame(
+#' health_area, cells, visited, geo_pct (cumulative), has_data,
+#' teams_expected, teams_all_days (reported every planned day so far),
+#' missing ("T3 (day 2); T7 (days 1, 2)"), out_district, out_ha (teams with
+#' more than SEND_MOSTLY of their valid points to date outside the district /
+#' their health area, among those with SEND_MIN_POINTS or more)). Text
+#' columns are '' when there is none.
+ta_send_summary <- function(r, upto) {
+  upto <- min(as.integer(upto), max(r$days$day_no))
+  short <- function(team) sub('^.* (T[0-9]+)$', '\\1', team)
+  days_txt <- function(d) if (length(d) == 1) sprintf('day %d', d) else sprintf('days %s', paste(d, collapse = ', '))
+  rep <- r$reporting[r$reporting$day_no <= min(upto, r$plan_days), ]
+  loc <- r$location[r$location$day_no <= upto & r$location$valid_points > 0, ]
+  # each team's share of valid points to date in its own health area / outside the district
+  w <- loc$valid_points
+  tl <- dplyr::summarise(dplyr::group_by(data.frame(team = loc$team, health_area = loc$health_area, w = w,
+                                                    own = loc$own_ha * w, outd = loc$outside_district * w,
+                                                    other = loc$other_ha, ow = (1 - loc$own_ha - loc$outside_district) * w),
+                                         team, health_area),
+                         vp = sum(w), own = sum(own) / vp, outd = sum(outd) / vp,
+                         other = { o <- tapply(ow, other, sum); if (length(o)) names(o)[which.max(o)] else NA_character_ }, .groups = 'drop')
+  tl <- tl[tl$vp >= SEND_MIN_POINTS, ]
+  pct <- function(x) sprintf('%.0f%%', 100 * x)
+  short_ha <- function(x) sub(' (Health Center|Health Centre|Coordination Site|HC)$', '', x)
+  dplyr::bind_rows(lapply(base::sort(base::unique(r$progress$health_area)), function(h) {
+    pr <- r$progress[r$progress$health_area == h & r$progress$day_no == upto, ]
+    rh <- rep[rep$health_area == h, ]
+    miss <- rh[!rh$reported, ]
+    mt <- base::sort(base::unique(miss$team_no))
+    miss_txt <- paste(sprintf('T%d (%s)', mt, vapply(mt, function(n) days_txt(base::sort(miss$day_no[miss$team_no == n])), '')),
+                      collapse = '; ')
+    th <- tl[tl$health_area %in% h, ]
+    th <- th[order(suppressWarnings(as.integer(sub('^.*T([0-9]+)$', '\\1', th$team))), th$team), ]   # T2 before T10
+    od <- th[th$outd > SEND_MOSTLY, ]
+    oh <- th[!th$team %in% od$team & 1 - th$own > SEND_MOSTLY, ]
+    data.frame(health_area = h, cells = pr$cells[1] %||% 0L, visited = round((pr$geo[1] %||% 0) * (pr$cells[1] %||% 0)),
+               geo_pct = 100 * (pr$geo[1] %||% NA_real_), has_data = any(rh$reported),
+               teams_expected = length(base::unique(rh$team)),
+               teams_all_days = sum(tapply(rh$reported, rh$team, all)),
+               missing = miss_txt,
+               out_district = paste(sprintf('%s (%s)', short(od$team), pct(od$outd)), collapse = '; '),
+               out_ha = paste(sprintf('%s (%s)', short(oh$team), pct(1 - oh$own)), collapse = '; '),
+               stringsAsFactors = FALSE)
+  }))
+}

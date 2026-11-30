@@ -240,15 +240,18 @@ admin_ui <- function() {
         tabPanel('Send', value = 'send', tab_layout(
           sidebar = tagList(
             step('map', 'District', selectInput('district_send', NULL, choices = NULL, width = '100%')),
-            step('globe', 'Coverage from GTS',
+            step('globe', 'Team checks',
                  div(class = 'data-box', uiOutput('gts_status')),
-                 actionButton('gts_fetch', 'Get latest coverage', class = 'btn btn-primary', width = '100%', icon = icon('rotate')),
+                 div(class = 'mini-label', 'Up to campaign day'),
+                 selectInput('send_upto', NULL, choices = NULL, width = '100%'),
+                 actionButton('gts_fetch', 'Get latest checks', class = 'btn btn-primary', width = '100%', icon = icon('rotate')),
                  div(style = 'height: 8px;'),
                  uiOutput('send_run_info'),
                  more('Send an earlier one', selectInput('send_run', NULL, choices = NULL, width = '100%'))),
             step('envelope', 'Each WhatsApp message',
-                 p(class = 'hint', 'Lists every health area of the district with its geo coverage (from GTS) and a link to its ',
-                   'GTS map: team tracks, and the areas visited and not visited so far.'),
+                 p(class = 'hint', 'Lists every health area of the district: teams that reported every day (and which ',
+                   'did not), geo coverage so far, teams working mostly outside the district or their health area, ',
+                   'and a link to its GTS map.'),
                  div(class = 'mini-label', 'Language'),
                  radioButtons('send_lang', NULL, inline = TRUE, choices = MSG_LANGS, selected = 'en'))
           ),
@@ -399,7 +402,7 @@ admin_server <- function(input, output, session, auth) {
       'This campaign is not linked to a GTS tracking round (data/gts_grids/rounds.csv), so it can\'t be searched.'))
     n <- sum(g$grid$district == (dist_rv() %||% ''))
     div(style = 'font-size: 11px; color: #475569;',
-        'GTS tracking round ', tags$b(g$round_id), ': coverage is read from GTS when you click Get latest coverage. ',
+        'GTS tracking round ', tags$b(g$round_id), ': the team checks are computed on the server after each GPS copy from GTS (every 15 min). ',
         if (n) sprintf('%s targeted areas in %s.', format(n, big.mark = ','), dist_rv())
         else span(style = 'color: #b45309;', sprintf('No GTS targeted areas in %s.', dist_rv() %||% 'this district')))
   })
@@ -902,21 +905,48 @@ admin_server <- function(input, output, session, auth) {
     updateSelectInput(session, 'send_run', choices = ch)   # newest selected
   })
 
+  # Campaign days to choose from (day 1 to today); the default is today from
+  # noon Somalia time, yesterday before (teams are still out in the morning)
+  observe({
+    g <- gts_round_for(campaign_id())
+    if (is.null(g)) return(updateSelectInput(session, 'send_upto', choices = character(0)))
+    now <- lubridate::with_tz(Sys.time(), ODK_TZ); today <- as.Date(now)
+    last <- min(today, g$day1 + g$plan_days + 14)
+    if (last < g$day1) return(updateSelectInput(session, 'send_upto', choices = character(0)))
+    n <- as.integer(last - g$day1) + 1L
+    def <- if (last == today && lubridate::hour(now) < 12) max(1L, n - 1L) else n
+    updateSelectInput(session, 'send_upto', choices = setNames(seq_len(n), sprintf('Day %d (%s)', seq_len(n), format(g$day1 + seq_len(n) - 1, '%d %b'))),
+                      selected = def)
+  })
+
+  # "Get latest checks": the team checks the server last computed (gts_analytics,
+  # scripts/gts_analytics.R) summed up per health area of the district up to the
+  # chosen day (ta_send_summary()), kept as a saved record the messages hang on.
   observeEvent(input$gts_fetch, {
     g <- gts()
     if (is.null(g)) return(showNotification('This campaign is not linked to a GTS tracking round.', type = 'warning'))
-    rid <- withProgress(message = 'Reading coverage from GTS', value = 0.5, tryCatch({
-      gc <- gts_geocoverage(g, district())
-      cov <- data.frame(district_name = district(), health_area = gc$health_area, team_area = '',
-                        populated_cells = gc$cells, visited_cells = gc$visited, u5_pop = NA_real_, u5_pop_visited = NA_real_,
-                        n_places = gc$cells - gc$visited, n_fixes = NA_integer_, n_devices = NA_integer_,
-                        teams = as.character(gc$teams), has_data = gc$has_data)
+    upto <- as.integer(input$send_upto); req(!is.na(upto))
+    rid <- withProgress(message = 'Loading the team checks and GTS geo coverage', value = 0.5, tryCatch({
+      R <- vb_load_analytics(campaign_id())
+      if (is.null(R)) stop('the server has not computed the team checks for this campaign yet.')
+      r <- R$results[[district()]]
+      if (is.null(r)) stop(sprintf('no team checks for %s (no team GPS or no targeted areas there).', district()))
+      s <- ta_send_summary(r, upto)
+      # geo coverage as GTS shows it (its own visited rule and areas), up to the chosen day
+      gc <- gts_geocoverage(g, district(), g$day1 + upto - 1)
+      k <- match(s$health_area, gc$health_area)
+      s$cells <- gc$cells[k]; s$visited <- gc$visited[k]; s$geo_pct <- gc$geo_pct[k]
+      cov <-data.frame(district_name = district(), health_area = s$health_area, team_area = '',
+                        populated_cells = s$cells, visited_cells = s$visited, u5_pop = NA_real_, u5_pop_visited = NA_real_,
+                        n_places = s$cells - s$visited, n_fixes = NA_integer_, n_devices = NA_integer_,
+                        teams = '', has_data = s$has_data)
       sd <- campaigns$start_date[campaigns$campaign_id == campaign_id()]
       vb_save_run(campaign_id(), campaign_name(), district(), if (length(sd) && !is.na(sd)) as.Date(sd) else Sys.Date(),
-                  lubridate::as_date(lubridate::with_tz(Sys.time(), ODK_TZ)),
-                  list(source = 'gts_geocoverage', tracking_round_id = g$round_id), NULL,
+                  g$day1 + upto - 1,
+                  list(source = 'gts_geocoverage', tracking_round_id = g$round_id, upto = upto,
+                       checks_computed_at = format(R$computed_at), ha_report = s), NULL,
                   data.frame(moving_fast = logical(0), device_id = character(0)), list(places = NULL, coverage = cov), user())
-    }, error = function(e) { showNotification(paste('Could not read coverage from GTS:', conditionMessage(e)), type = 'error', duration = NULL); NULL }))
+    }, error = function(e) { showNotification(paste('Could not load the team checks:', conditionMessage(e)), type = 'error', duration = NULL); NULL }))
     req(rid)
     runs_changed(runs_changed() + 1)
     session$onFlushed(function() updateSelectInput(session, 'send_run', selected = rid), once = TRUE)
@@ -959,9 +989,17 @@ admin_server <- function(input, output, session, auth) {
     n <- if (is.null(places)) rep(0L, nrow(cov)) else as.integer(table(factor(places$health_area_name, levels = cov$health_area_name)))
     url <- if (source == 'gts') { g <- gts(); if (is.null(g)) rep(NA_character_, nrow(cov)) else gts_map_link(g, district(), cov$health_area_name) }
            else { links <- vb_get_mymaps(rid); links$url[match(cov$health_area_name, links$health_area_name)] }
-    data.frame(health_area = cov$health_area_name, n_places = n, has_data = cov$has_data, url = url,
-               geo_pct = ifelse(cov$populated_cells > 0, 100 * cov$visited_cells / cov$populated_cells, NA_real_))
+    out <- data.frame(health_area = cov$health_area_name, n_places = n, has_data = cov$has_data, url = url,
+                      geo_pct = ifelse(cov$populated_cells > 0, 100 * cov$visited_cells / cov$populated_cells, NA_real_))
+    # records from "Get latest checks" carry the per health area team checks
+    rep <- tryCatch(jsonlite::fromJSON(vb_get_run(rid)$params)$ha_report, error = function(e) NULL)
+    if (is.data.frame(rep) && nrow(rep)) {
+      k <- match(out$health_area, rep$health_area)
+      for (col in c('geo_pct', 'teams_expected', 'teams_all_days', 'missing', 'out_district', 'out_ha')) out[[col]] <- rep[[col]][k]
+    }
+    out
   }
+  run_upto <- function(rid) tryCatch(as.integer(jsonlite::fromJSON(vb_get_run(rid)$params)$upto %||% NA), error = function(e) NA_integer_)
   prepare_messages <- function(rid) {
     tryCatch({
       run <- vb_get_run(rid)
@@ -975,7 +1013,7 @@ admin_server <- function(input, output, session, auth) {
         tok <- existing$token[existing$supervisor_id == s$supervisor_id][1]
         if (is.na(tok)) tok <- new_token()
         data.frame(supervisor_id = s$supervisor_id, supervisor_name = s$supervisor_name, phone = s$phone, token = tok,
-                   message = district_message(district(), run$data_to, areas, lang, src))
+                   message = district_message(district(), run$data_to, areas, lang, src, run_upto(rid)))
       })
       if (length(msgs)) vb_upsert_dispatches(rid, dplyr::bind_rows(msgs), user())
       send_refresh(send_refresh() + 1)
