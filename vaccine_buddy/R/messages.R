@@ -58,6 +58,7 @@ MSG_TEXT <- list(
     title_ta    = 'Vaccine Buddy team checks – %s district',         # district
     days_to     = 'Campaign days 1–%d, up to %s',                    # last day number, date
     day_1       = 'Campaign day 1, %s',                                   # date
+    intro_ta    = 'Click \'valid tracks\' in right panel on map to view team GPS points',
     reporting   = 'Reporting: %d of %d teams every day (%s%%)',           # teams, expected, percent
     not_rep     = 'Not reported: %s',                                     # "T3 (day 2); T7 (days 1, 2)"
     geo_cum     = 'Geo coverage: %s%%',                                   # percent
@@ -77,12 +78,24 @@ MSG_TEXT <- list(
     no_missed   = 'Ma jiraan meelo la seegay oo haray',
     place_1     = '1 meel oo la seegay',
     places_n    = '%d meelood oo la seegay',
-    link_later  = '(link-ga khariidadda wuu soo socdaa)'
+    link_later  = '(link-ga khariidadda wuu soo socdaa)',
+    # team checks message: first draft (30 Nov 2026), to be checked by a Somali speaker
+    title_ta    = 'Hubinta kooxaha Vaccine Buddy – degmada %s',
+    days_to     = 'Maalmaha ololaha 1–%d, ilaa %s',
+    day_1       = 'Maalinta 1aad ee ololaha, %s',
+    intro_ta    = 'Riix \'valid tracks\' ee qaybta midig ee khariidadda si aad u aragto dhibcaha GPS-ka kooxaha',
+    reporting   = 'Warbixinta: %d ka mid ah %d kooxood ayaa soo diray maalin kasta (%s%%)',
+    not_rep     = 'Kooxaha aan soo dirin: %s',
+    geo_cum     = 'Daboolka juquraafi: %s%%',
+    out_dist    = 'Inta badan waxay ka shaqeeyeen meel ka baxsan degmada: %s',
+    out_ha      = 'Inta badan waxay ka shaqeeyeen meel ka baxsan aagga caafimaadka: %s',
+    map         = 'Khariidadda: %s',
+    days_w      = 'maalmaha',
+    day_w       = 'maalinta'
   )
 )
-# The team checks lines have no Somali yet: Somali messages use the English
-# for them until a Somali speaker provides the wording.
-MSG_TEXT$so <- utils::modifyList(MSG_TEXT$en, MSG_TEXT$so)
+MSG_TEXT$en$days_w <- 'days'; MSG_TEXT$en$day_w <- 'day'
+MSG_TEXT$so <- utils::modifyList(MSG_TEXT$en, MSG_TEXT$so)   # any line without Somali uses the English
 
 #' Geocoverage as GTS shows it: a whole percent ("1%" for 0.6%).
 fmt_geo <- function(pct) ifelse(is.na(pct), '\u2013', as.character(round(pct)))
@@ -110,7 +123,7 @@ district_message <- function(district, data_to, areas, lang = 'en', source = 'gt
       body <- if (!x$has_data %in% TRUE) t$no_gps else c(
         sprintf(t$reporting, x$teams_all_days, x$teams_expected,
                 if (x$teams_expected > 0) as.character(round(100 * x$teams_all_days / x$teams_expected)) else '–'),
-        opt(t$not_rep, x$missing),
+        opt(t$not_rep, gsub('\\bday ', paste0(t$day_w, ' '), gsub('\\bdays ', paste0(t$days_w, ' '), x$missing))),   # "T3 (day 2)"
         sprintf(t$geo_cum, fmt_geo(x$geo_pct)),
         opt(t$out_dist, x$out_district),
         opt(t$out_ha, x$out_ha))
@@ -120,6 +133,8 @@ district_message <- function(district, data_to, areas, lang = 'en', source = 'gt
     return(paste(c(
       sprintf(t$title_ta, district),
       if (is.na(upto) || upto <= 1) sprintf(t$day_1, format(d, t$date_format)) else sprintf(t$days_to, as.integer(upto), format(d, t$date_format)),
+      '',
+      t$intro_ta,
       '',
       paste(blocks, collapse = '\n────────\n')
     ), collapse = '\n'))
