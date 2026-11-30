@@ -359,6 +359,17 @@ statements <- list(
     PRIMARY KEY (round_id, point_id)
   )",
   "CREATE INDEX IF NOT EXISTS idx_gtsp_round_ts ON gts_points(round_id, ts)",
+  # The Analytics tab's team checks (ta_round(), R/team_analytics.R) for a
+  # campaign, computed on the VM after each GTS sync (scripts/gts_analytics.R)
+  # so the app only loads them: the R result, serialized and gzipped. One row
+  # per campaign, replaced each time.
+  "CREATE TABLE IF NOT EXISTS gts_analytics (
+    campaign_id INTEGER PRIMARY KEY,
+    round_id    INTEGER NOT NULL,
+    data_to     DATE NOT NULL,               -- last Somalia day included
+    computed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    result      BYTEA NOT NULL
+  )",
   # Every row read from the GTS API, all fields, as JSON: source = 'track',
   # 'raw_track' or 'odk_<form_id>' (Vaccine Buddy events / temperature).
   # Field names differ per round, hence JSON. ts = the row's GPS or

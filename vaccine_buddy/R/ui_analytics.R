@@ -101,6 +101,11 @@ analytics_server <- function(input, output, session, campaign_id, district, area
     if (is.null(g$day1)) return(showNotification('Campaign day 1 is not known for this round (rounds.csv: day1).', type = 'error'))
     to <- min(Sys.Date(), if (!is.na(g$end)) as.Date(g$end) + 1 else Sys.Date())
     withProgress(message = 'Team checks', value = 0, tryCatch({
+      # computed on the VM after each GTS sync (scripts/gts_analytics.R): just load them
+      setProgress(0.3, detail = 'Loading')
+      R <- tryCatch(vb_load_analytics(campaign_id()), error = function(e) { message('[analytics] ', conditionMessage(e)); NULL })
+      if (is.null(R)) {
+      # none saved yet (new campaign, VM job not run): compute here, ~4 min
       pts <- gts_points(g$round_id, g$day1, to, progress = function(i, n, day) setProgress(0.6 * i / n, detail = sprintf('GPS for %s', format(day, '%d %b'))))
       if (nrow(pts) == 0) stop('No team GPS saved for this round yet (the VM copies it from GTS every 15 minutes).')
       roles <- team_roles(pts$team_name, tryCatch(vb_get_team_roles(campaign_id()), error = function(e) NULL))
@@ -108,6 +113,7 @@ analytics_server <- function(input, output, session, campaign_id, district, area
                     progress = function(i, n, d) setProgress(0.6 + 0.4 * i / n, detail = d))
       R$to <- to; R$campaign_id <- campaign_id()
       R$read_at <- lubridate::with_tz(tryCatch(vb_gts_last_pull(g$round_id), error = function(e) Sys.time()), ODK_TZ)   # when the VM last copied GTS
+      }
       R_rv(R); loaded_for(campaign_id())
     }, error = function(e) showNotification(conditionMessage(e), type = 'error', duration = NULL)))
   }
@@ -132,8 +138,9 @@ analytics_server <- function(input, output, session, campaign_id, district, area
     R <- R_rv(); g <- tryCatch(round_info(), error = function(e) NULL)
     if (is.null(g)) return(span('This campaign is not linked to a GTS tracking round.'))
     if (is.null(R)) return(span(sprintf('GTS round %d', g$round_id)))
-    span(sprintf('GTS round %d · day 1 = %s · %d planned days · GPS copied from GTS %s', g$round_id, format(R$day1, '%d %b'), R$plan_days,
-                 format(R$read_at, '%d %b %H:%M')))
+    span(sprintf('GTS round %d · day 1 = %s · %d planned days · GPS copied from GTS %s%s', g$round_id, format(R$day1, '%d %b'), R$plan_days,
+                 format(R$read_at, '%d %b %H:%M'),
+                 if (is.null(R$computed_at)) '' else paste0(' · checks computed ', format(lubridate::with_tz(R$computed_at, ODK_TZ), '%d %b %H:%M'))))
   })
 
   day_no <- reactive({ req(input$ana_day); if (input$ana_day == 'all') NA_integer_ else as.integer(input$ana_day) })

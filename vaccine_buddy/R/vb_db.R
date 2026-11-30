@@ -174,6 +174,27 @@ vb_gts_last_pull <- function(round_id) {
   .q('SELECT max(pulled_at) AS t FROM gts_days WHERE round_id = $1', list(as.integer(round_id)))$t[1]
 }
 
+#' Save a campaign's team checks (ta_round() result, R/team_analytics.R),
+#' replacing the previous ones. Run on the VM (scripts/gts_analytics.R).
+vb_save_analytics <- function(campaign_id, round_id, data_to, R) {
+  .x('CREATE TABLE IF NOT EXISTS gts_analytics (campaign_id INTEGER PRIMARY KEY, round_id INTEGER NOT NULL,
+        data_to DATE NOT NULL, computed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), result BYTEA NOT NULL)')
+  .x('INSERT INTO gts_analytics (campaign_id, round_id, data_to, computed_at, result) VALUES ($1, $2, $3, NOW(), $4)
+      ON CONFLICT (campaign_id) DO UPDATE SET round_id = EXCLUDED.round_id, data_to = EXCLUDED.data_to,
+                                              computed_at = NOW(), result = EXCLUDED.result',
+     list(as.integer(campaign_id), as.integer(round_id), as.Date(data_to), .pack(R)))
+}
+
+#' A campaign's saved team checks, with computed_at added, or NULL if none.
+vb_load_analytics <- function(campaign_id) {
+  d <- tryCatch(.q('SELECT computed_at, result FROM gts_analytics WHERE campaign_id = $1', list(as.integer(campaign_id))),
+                error = function(e) NULL)   # (no table yet: nothing saved)
+  if (is.null(d) || nrow(d) == 0) return(NULL)
+  R <- .unpack(d$result[[1]])
+  R$computed_at <- d$computed_at[1]
+  R
+}
+
 #' A round's saved points between two times, in the shape .gts_day() returns.
 vb_gts_load_points <- function(round_id, from, to) {
   d <- .q('SELECT point_id, device_id, team_name, ts, lon, lat, accuracy_m, speed_mps, tgt_id, valid
