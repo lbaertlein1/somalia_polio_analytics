@@ -58,7 +58,7 @@ MSG_TEXT <- list(
     title_ta    = 'Vaccine Buddy team checks – %s district',         # district
     days_to     = 'Campaign days 1–%d, up to %s',                    # last day number, date
     day_1       = 'Campaign day 1, %s',                                   # date
-    intro_ta    = 'Click \'valid tracks\' in right panel on map to view team GPS points',
+    intro_ta    = 'Select \'valid tracks\' in the layers menu to view team GPS tracks',
     reporting   = 'Reporting: %d of %d teams every day (%s%%)',           # teams, expected, percent
     not_rep     = 'Not reported: %s',                                     # "T3 (day 2); T7 (days 1, 2)"
     geo_cum     = 'Geo coverage: %s%%',                                   # percent
@@ -83,7 +83,7 @@ MSG_TEXT <- list(
     title_ta    = 'Hubinta kooxaha Vaccine Buddy – degmada %s',
     days_to     = 'Maalmaha ololaha 1–%d, ilaa %s',
     day_1       = 'Maalinta 1aad ee ololaha, %s',
-    intro_ta    = 'Riix \'valid tracks\' ee qaybta midig ee khariidadda si aad u aragto dhibcaha GPS-ka kooxaha',
+    intro_ta    = 'Ka dooro \'valid tracks\' liiska lakabyada (layers) si aad u aragto raadadka GPS-ka kooxaha',
     reporting   = 'Warbixinta: %d ka mid ah %d kooxood ayaa soo diray maalin kasta (%s%%)',
     not_rep     = 'Kooxaha aan soo dirin: %s',
     geo_cum     = 'Daboolka juquraafi: %s%%',
