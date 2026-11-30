@@ -58,12 +58,12 @@ MSG_TEXT <- list(
     title_ta    = 'Vaccine Buddy team checks – %s district',         # district
     days_to     = 'Campaign days 1–%d, up to %s',                    # last day number, date
     day_1       = 'Campaign day 1, %s',                                   # date
-    intro_ta    = 'Select \'valid tracks\' in the layers menu to view team GPS tracks',
+    intro_ta    = 'On the map:\n1. Select \'valid tracks\' in the layers menu to view team GPS tracks\n2. Select \'Display selected data only\' to see which teams went outside the boundary',
     reporting   = 'Reporting: %d of %d teams every day (%s%%)',           # teams, expected, percent
     not_rep     = 'Not reported: %s',                                     # "T3 (day 2); T7 (days 1, 2)"
     geo_cum     = 'Geo coverage: %s%%',                                   # percent
     out_dist    = 'Mostly outside the district: %s',                      # teams
-    out_ha      = 'Mostly outside the health area: %s',                   # teams
+    out_ha      = '\U0001F534 Mostly outside the health area: %s',                   # teams
     map         = 'Map: %s'                                               # link
   ),
   so = list(
@@ -83,12 +83,12 @@ MSG_TEXT <- list(
     title_ta    = 'Hubinta kooxaha Vaccine Buddy – degmada %s',
     days_to     = 'Maalmaha ololaha 1–%d, ilaa %s',
     day_1       = 'Maalinta 1aad ee ololaha, %s',
-    intro_ta    = 'Ka dooro \'valid tracks\' liiska lakabyada (layers) si aad u aragto raadadka GPS-ka kooxaha',
+    intro_ta    = 'Khariidadda:\n1. Ka dooro \'valid tracks\' liiska lakabyada (layers) si aad u aragto raadadka GPS-ka kooxaha\n2. Dooro \'Display selected data only\' si aad u aragto kooxaha ka baxay xadka',
     reporting   = 'Warbixinta: %d ka mid ah %d kooxood ayaa soo diray maalin kasta (%s%%)',
     not_rep     = 'Kooxaha aan soo dirin: %s',
     geo_cum     = 'Daboolka juquraafi: %s%%',
     out_dist    = 'Inta badan waxay ka shaqeeyeen meel ka baxsan degmada: %s',
-    out_ha      = 'Inta badan waxay ka shaqeeyeen meel ka baxsan aagga caafimaadka: %s',
+    out_ha      = '\U0001F534 Inta badan waxay ka shaqeeyeen meel ka baxsan aagga caafimaadka: %s',
     map         = 'Khariidadda: %s',
     days_w      = 'maalmaha',
     day_w       = 'maalinta'
