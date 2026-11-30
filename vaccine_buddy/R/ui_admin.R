@@ -796,8 +796,11 @@ admin_server <- function(input, output, session, auth) {
     req(input$sup_table)
     d <- hot_to_r(input$sup_table)
     d[] <- lapply(d, function(x) trimws(dplyr::coalesce(as.character(x), '')))
+    # The table still shows another district (it hasn't re-drawn since the
+    # district changed -- e.g. hidden while on the Send tab): nothing to save.
+    # Saving it would switch off every recipient of the new district (30 Nov 2026).
+    req(!any(nzchar(d$District) & d$District != district()))
     d$District[!nzchar(d$District)] <- district()   # rows just added
-    d <- d[d$District == district(), ]
     data.frame(health_area_name = rep('', nrow(d)), supervisor_name = d$Name,
                phone = ifelse(d$Type == 'Group', 'group', d$`WhatsApp number`))
   })
