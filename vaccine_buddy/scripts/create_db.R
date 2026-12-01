@@ -117,6 +117,21 @@ statements <- list(
   "ALTER TABLE team_roles DROP CONSTRAINT IF EXISTS team_roles_role_check",
   "ALTER TABLE team_roles ADD CONSTRAINT team_roles_role_check CHECK (role IN ('auto', 'area', 'no_area', 'ignore'))",
 
+  # Number of teams in a health area, as reported from the field, where the
+  # published team areas are wrong (e.g. round 1256: Shibis Health Center 8,
+  # Xalane 5). The team checks then expect teams T1..Tn there instead of the
+  # team areas' numbers (team_analytics(), R/team_analytics.R).
+  "CREATE TABLE IF NOT EXISTS team_counts (
+    campaign_id       INTEGER NOT NULL,
+    district_name     TEXT    NOT NULL,
+    health_area_name  TEXT    NOT NULL,
+    n_teams           INTEGER NOT NULL CHECK (n_teams >= 0),
+    note              TEXT,
+    updated_by        TEXT,
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (campaign_id, district_name, health_area_name)
+  )",
+
   # Vaccine Buddy data from ODK Central, kept up to date by odk_sync()
   # (R/odk.R; hourly via scripts/sync_odk.R, or "Check for new data" in the
   # app). One row per carrier upload, and one per log row -- keyed by

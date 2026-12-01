@@ -110,7 +110,8 @@ analytics_server <- function(input, output, session, campaign_id, district, area
       if (nrow(pts) == 0) stop('No team GPS saved for this round yet (the VM copies it from GTS every 15 minutes).')
       roles <- team_roles(pts$team_name, tryCatch(vb_get_team_roles(campaign_id()), error = function(e) NULL))
       R <- ta_round(pts, g$grid, areas(), g$day1, g$plan_days, roles,
-                    progress = function(i, n, d) setProgress(0.6 + 0.4 * i / n, detail = d))
+                    progress = function(i, n, d) setProgress(0.6 + 0.4 * i / n, detail = d),
+                    team_counts = tryCatch(vb_get_team_counts(campaign_id()), error = function(e) NULL))
       R$to <- to; R$campaign_id <- campaign_id()
       R$read_at <- lubridate::with_tz(tryCatch(vb_gts_last_pull(g$round_id), error = function(e) Sys.time()), ODK_TZ)   # when the VM last copied GTS
       }

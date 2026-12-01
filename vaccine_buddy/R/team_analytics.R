@@ -96,7 +96,7 @@ ta_clean_points <- function(pts, p = TA_PARAMS) {
 #' list(results = named list of team_analytics() per district with GPS,
 #' no_data = districts without, and the tables of every district bound
 #' together: summary, progress, reporting, location, activity, route, flags).
-ta_round <- function(pts, grid, areas, day1, plan_days, roles, p = TA_PARAMS, progress = function(i, n, d) NULL) {
+ta_round <- function(pts, grid, areas, day1, plan_days, roles, p = TA_PARAMS, progress = function(i, n, d) NULL, team_counts = NULL) {
   pts <- ta_clean_points(pts, p)
   ds <- base::sort(base::unique(areas$health_areas$district_name))
   # Codes with no district in them ("MUBARAK_HC_T1", Aug 2026) can match a
@@ -122,7 +122,7 @@ ta_round <- function(pts, grid, areas, day1, plan_days, roles, p = TA_PARAMS, pr
   res <- list(); no_data <- character(0)
   for (k in seq_along(ds)) {
     progress(k, length(ds), ds[k])
-    r <- tryCatch(team_analytics(pts, grid, areas$health_areas, areas$team_areas, ds[k], day1, plan_days, roles, p, exclude[[ds[k]]]),
+    r <- tryCatch(team_analytics(pts, grid, areas$health_areas, areas$team_areas, ds[k], day1, plan_days, roles, p, exclude[[ds[k]]], team_counts),
                   error = function(e) { message('[analytics] ', ds[k], ': ', conditionMessage(e)); NULL })
     if (is.null(r) || !any(r$reporting$reported)) no_data <- c(no_data, ds[k]) else res[[ds[k]]] <- r
   }
@@ -196,9 +196,11 @@ ta_team_homes <- function(team_names, ha_names, roles, district = NULL) {
 #' pts: gts_points() rows (any area; ignored teams already flagged in roles);
 #' grid: gts_grid(); ha / ta: the district's health / team areas (sf; ta may be NULL);
 #' day1: Date of campaign day 1; plan_days: days with a coverage target;
-#' roles: team_roles(); p: TA_PARAMS.
+#' roles: team_roles(); p: TA_PARAMS; team_counts: field corrections to the
+#' number of teams per health area (vb_get_team_counts(); NULL = none).
 #' list(days, teams, cells, reporting, progress, location, activity, route, flags, summary)
-team_analytics <- function(pts, grid, ha, ta, district, day1, plan_days, roles, p = TA_PARAMS, exclude_teams = character(0)) {
+team_analytics <- function(pts, grid, ha, ta, district, day1, plan_days, roles, p = TA_PARAMS, exclude_teams = character(0),
+                           team_counts = NULL) {
   ha <- ha[ha$district_name == district, ]
   if (nrow(ha) == 0) stop('No health areas for ', district, ' in this campaign.')
   ta <- if (!is.null(ta)) ta[ta$district_name == district & ta$health_area %in% ha$health_area, ] else NULL
@@ -245,10 +247,13 @@ team_analytics <- function(pts, grid, ha, ta, district, day1, plan_days, roles, 
   # ---- 1. Reporting -------------------------------------------------------------
   seen <- homes[homes$role == 'area' & !is.na(homes$team_no), ]
   ta_nos <- if (!is.null(ta) && nrow(ta)) split(.ta_no(ta$team_area), ta$health_area) else list()
+  tc <- if (!is.null(team_counts) && nrow(team_counts)) team_counts[team_counts$district_name == district, ] else NULL
   expected <- dplyr::bind_rows(lapply(ha$health_area, function(h) {
     n <- base::sort(base::unique(stats::na.omit(ta_nos[[h]])))
     src <- 'team areas'
-    if (!length(n)) { n <- base::sort(base::unique(seen$team_no[seen$health_area == h])); src <- 'teams seen in the round' }
+    k <- if (!is.null(tc)) which(tc$health_area_name == h) else integer(0)
+    if (length(k)) { n <- seq_len(tc$n_teams[k[1]]); src <- 'field correction' }   # field count replaces the team areas
+    else if (!length(n)) { n <- base::sort(base::unique(seen$team_no[seen$health_area == h])); src <- 'teams seen in the round' }
     if (length(n)) data.frame(health_area = h, team_no = n, team = sprintf('%s T%d', h, n), expected_from = src) else NULL
   }))
   rep_pts <- dplyr::count(P[P$role %in% 'area' & !is.na(P$team), ], team, day, name = 'points')

@@ -41,7 +41,8 @@ for (i in seq_len(nrow(rounds))) {
     pts <- gts_points(g$round_id, g$day1, to)
     if (nrow(pts) == 0) stop('no team GPS saved yet')
     roles <- team_roles(pts$team_name, tryCatch(vb_get_team_roles(cid), error = function(e) NULL))
-    R <- ta_round(pts, gts_grid(g$grid_file), adj_load_campaign(cid), g$day1, g$plan_days, roles)
+    R <- ta_round(pts, gts_grid(g$grid_file), adj_load_campaign(cid), g$day1, g$plan_days, roles,
+                  team_counts = tryCatch(vb_get_team_counts(cid), error = function(e) NULL))
     R$to <- to; R$campaign_id <- cid
     R$read_at <- lubridate::with_tz(vb_gts_last_pull(g$round_id), ODK_TZ)   # when the VM last copied GTS
     vb_save_analytics(cid, g$round_id, to, R)

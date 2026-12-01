@@ -136,6 +136,13 @@ vb_set_team_role <- function(campaign_id, team_name, role, health_area_name = NA
      list(as.integer(campaign_id), team_name, role, health_area_name, district_name, user))
 }
 
+#' Field corrections to the number of teams in a health area (table
+#' team_counts): district_name, health_area_name, n_teams. Used by the team
+#' checks in place of the team areas' numbers.
+vb_get_team_counts <- function(campaign_id) {
+  .q('SELECT district_name, health_area_name, n_teams FROM team_counts WHERE campaign_id = $1', list(as.integer(campaign_id)))
+}
+
 #' Every team that logged GPS between two dates, with its fixes counted per
 #' ~1 km square (lon/lat to 2 decimals): team_name, lon, lat, n.
 vb_team_squares <- function(date_from, date_to) {
