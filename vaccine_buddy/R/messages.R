@@ -1,7 +1,7 @@
 # =============================================================================
 # messages.R -- WhatsApp text, links and phone numbers
 #
-# Sending is click-to-send: https://wa.me/<number>?text=<message> opens
+# Sending is click-to-send: https://api.whatsapp.com/send?phone=<number>&text=<message> opens
 # WhatsApp (app, desktop or web) with the message filled in; the sender
 # presses send. No WhatsApp Business API account needed.
 #
@@ -22,9 +22,13 @@ normalize_phone <- function(x) {
 #' WhatsApp click-to-send link. A recipient that is a WhatsApp group
 #' (phone 'group') gets no number: WhatsApp then asks which chat to send
 #' to, groups included, with the text filled in.
+#' Links go straight to api.whatsapp.com/send, not wa.me: wa.me's redirect
+#' garbles 4-byte emoji (the red circle arrived as a black-diamond "?",
+#' Nov 2026) while 3-byte characters (– •) came through.
 wa_link <- function(phone, text) {
   num <- if (is.null(phone)) '' else ifelse(is_group(phone), '', normalize_phone(phone))
-  paste0('https://wa.me/', num, '?text=', utils::URLencode(text, reserved = TRUE))
+  paste0('https://api.whatsapp.com/send?', ifelse(nzchar(num), paste0('phone=', num, '&'), ''),
+         'text=', utils::URLencode(text, reserved = TRUE))
 }
 
 #' District recipients are stored with phone 'group' when they are the
@@ -64,7 +68,12 @@ MSG_TEXT <- list(
     geo_cum     = 'Geo coverage: %s%%',                                   # percent
     out_dist    = 'Mostly outside the district: %s',                      # teams
     out_ha      = '\U0001F534 Mostly outside the health area: %s',                   # teams
-    map         = 'Map: %s'                                               # link
+    map         = 'Map: %s',                                              # link
+    # missed places message (from 1 Dec 2026): notes under the map instructions -- no Somali yet
+    intro_missed = 'Health area supervisors:\n1. Tap the link for your health area to open its map.\n2. Missed places on the map are shown in red. Tap a place on the map, then tap *Guide me to this location* for directions in Google Maps.',
+    gps_days_to  = 'From Vaccine Buddy team GPS campaign days 1–%d, up to %s',   # last day number, date
+    gps_day_1    = 'From Vaccine Buddy team GPS campaign day 1, %s',            # date
+    notes_missed = 'Please note:\n- Teams that finish their area before the end of the day should support other areas.\n- Areas shown as visited may still have missed streets or houses. Select \'valid tracks\' in the layers menu and look at the team tracks carefully to find them.'
   ),
   so = list(
     title       = 'Meelaha la seegay \u2013 degmada %s',
@@ -83,19 +92,34 @@ MSG_TEXT <- list(
     title_ta    = 'Hubinta kooxaha Vaccine Buddy – degmada %s',
     days_to     = 'Maalmaha ololaha 1–%d, ilaa %s',
     day_1       = 'Maalinta 1aad ee ololaha, %s',
-    intro_ta    = 'Khariidadda:\n1. Ka dooro \'valid tracks\' liiska lakabyada (layers) si aad u aragto raadadka GPS-ka kooxaha\n2. Dooro \'Display selected data only\' si aad u aragto kooxaha ka baxay xadka',
+    intro_ta    = 'Khariidadda:\n1. Ka dooro \'valid tracks\' liiska \'layers\' si aad u aragto raadadka GPS-ka kooxaha\n2. Dooro \'Display selected data only\' si aad u aragto kooxaha ka baxay xadka',
     reporting   = 'Warbixinta: %d ka mid ah %d kooxood ayaa soo diray maalin kasta (%s%%)',
     not_rep     = '\U0001F534 Kooxaha aan soo dirin: %s',
     geo_cum     = 'Daboolka juquraafi: %s%%',
     out_dist    = 'Inta badan waxay ka shaqeeyeen meel ka baxsan degmada: %s',
     out_ha      = '\U0001F534 Inta badan waxay ka shaqeeyeen meel ka baxsan aagga caafimaadka: %s',
     map         = 'Khariidadda: %s',
+    # missed places message second line: joined from data_to + days_to / day_1 above (same draft wording)
+    gps_days_to = 'Xogta GPS-ka kooxaha Vaccine Buddy, maalmaha ololaha 1–%d, ilaa %s',
+    gps_day_1   = 'Xogta GPS-ka kooxaha Vaccine Buddy, maalinta 1aad ee ololaha, %s',
     days_w      = 'maalmaha',
     day_w       = 'maalinta'
   )
 )
 MSG_TEXT$en$days_w <- 'days'; MSG_TEXT$en$day_w <- 'day'
+# missed places steps: the Somali intro_gts with "Missed places on the map are shown in red." added (draft wording, 2 Dec 2026, to be checked by a Somali speaker)
+MSG_TEXT$so$intro_missed <- 'Kormeerayaasha aagagga caafimaadka:\n1. Riix link-ga aaggaaga caafimaadka si aad u furto khariidaddiisa.\n2. Meelaha la seegay waxay khariidadda ku muuqdaan midab casaan ah. Riix meel khariidadda ku taal, kadibna riix *Guide me to this location* si aad tilmaamo uga hesho Google Maps.'
+MSG_TEXT$so$notes_missed <- 'Fadlan ogow:\n- Kooxaha dhammeeya aaggooda ka hor dhammaadka maalinta waa inay caawiyaan aagagga kale.\n- Meelaha loo muujiyay in la gaaray waxaa weli ku jiri kara waddooyin ama guryo la seegay. Ka dooro \'valid tracks\' liiska \'layers\' oo si taxaddar leh u eeg raadadka kooxaha si aad u hesho.'   # draft, 2 Dec 2026, to be checked by a Somali speaker
 MSG_TEXT$so <- utils::modifyList(MSG_TEXT$en, MSG_TEXT$so)   # any line without Somali uses the English
+
+# Missed places message: each health area's circle by its cumulative geo
+# coverage -- green at MISSED_GREEN% or more, yellow at MISSED_YELLOW% or
+# more, red below. Chosen 1 Dec 2026 from days 2-3 (175 health areas: median
+# 59% on day 2, 76% on day 3), for sending after day 4.
+MISSED_GREEN  <- 90
+MISSED_YELLOW <- 70
+geo_circle <- function(pct) ifelse(is.na(pct), '•', ifelse(round(pct) >= MISSED_GREEN, '\U0001F7E2',
+                                   ifelse(round(pct) >= MISSED_YELLOW, '\U0001F7E1', '\U0001F534')))
 
 #' Geocoverage as GTS shows it: a whole percent ("1%" for 0.6%).
 fmt_geo <- function(pct) ifelse(is.na(pct), '\u2013', as.character(round(pct)))
@@ -110,10 +134,30 @@ fmt_geo <- function(pct) ifelse(is.na(pct), '\u2013', as.character(round(pct)))
 #' `source` 'mymaps' (kept for later): missed places counts, and a Google My
 #' Maps map for health areas with missed places; `areas`:
 #' data.frame(health_area, n_places, has_data, url).
-district_message <- function(district, data_to, areas, lang = 'en', source = 'gts', upto = NA) {
+district_message <- function(district, data_to, areas, lang = 'en', source = 'gts', upto = NA, type = 'checks') {
   t <- MSG_TEXT[[lang]]
   a <- areas[order(areas$health_area), ]
   link <- ifelse(is.na(a$url), t$link_later, a$url)
+  days_line <- function() {
+    d <- as.Date(data_to)
+    if (is.na(upto) || upto <= 1) sprintf(t$day_1, format(d, t$date_format)) else sprintf(t$days_to, as.integer(upto), format(d, t$date_format))
+  }
+  # Missed places (e.g. for the mop-up day): per health area the GTS targeted
+  # areas not yet visited (`missed`, GTS cells minus visited) and its geo
+  # coverage, with its GTS map link. Built from wording already in both languages.
+  if (type == 'missed' && source == 'gts') {
+    n <- if ('missed' %in% names(a)) a$missed else rep(NA_integer_, nrow(a))
+    status <- ifelse(!a$has_data %in% TRUE, t$no_gps,
+                     paste0(ifelse(is.na(n), '', ifelse(n == 0, t$no_missed, ifelse(n == 1, t$place_1, sprintf(t$places_n, as.integer(n))))),
+                            ifelse(is.na(n), '', '\n'), sprintf(t$geo, fmt_geo(a$geo_pct))))
+    # the circle replaces the bullet; health areas without data keep the bullet
+    blocks <- sprintf('%s *%s*\n%s\n%s', ifelse(a$has_data %in% TRUE, geo_circle(a$geo_pct), '•'), a$health_area, status, link)
+    legend <- sprintf('\U0001F7E2 ≥%d%%   \U0001F7E1 %d–%d%%   \U0001F534 <%d%%', MISSED_GREEN, MISSED_YELLOW, MISSED_GREEN - 1, MISSED_YELLOW)
+    d <- format(as.Date(data_to), t$date_format)
+    gps_line <- if (is.na(upto) || upto <= 1) sprintf(t$gps_day_1, d) else sprintf(t$gps_days_to, as.integer(upto), d)
+    return(paste(c(sprintf(t$title_gts, district), gps_line, '', t$intro_missed, '', t$notes_missed, '', legend, '',
+                   paste(blocks, collapse = '\n────────\n')), collapse = '\n'))
+  }
   # Team checks (ta_send_summary() columns, Send's records from 30 Nov 2026): per health
   # area its reporting, missing teams, cumulative geo coverage, teams working mostly outside
   if ('teams_expected' %in% names(a)) {
@@ -129,10 +173,9 @@ district_message <- function(district, data_to, areas, lang = 'en', source = 'gt
         opt(t$out_ha, x$out_ha))
       paste(c(sprintf('• *%s*', x$health_area), stats::na.omit(body), sprintf(t$map, link[i])), collapse = '\n')
     }, '')
-    d <- as.Date(data_to)
     return(paste(c(
       sprintf(t$title_ta, district),
-      if (is.na(upto) || upto <= 1) sprintf(t$day_1, format(d, t$date_format)) else sprintf(t$days_to, as.integer(upto), format(d, t$date_format)),
+      days_line(),
       '',
       t$intro_ta,
       '',

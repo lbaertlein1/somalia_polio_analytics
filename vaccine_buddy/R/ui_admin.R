@@ -249,9 +249,16 @@ admin_ui <- function() {
                  uiOutput('send_run_info'),
                  more('Send an earlier one', selectInput('send_run', NULL, choices = NULL, width = '100%'))),
             step('envelope', 'Each WhatsApp message',
-                 p(class = 'hint', 'Lists every health area of the district: teams that reported every day (and which ',
-                   'did not), geo coverage so far, teams working mostly outside the district or their health area, ',
-                   'and a link to its GTS map.'),
+                 div(class = 'mini-label', 'Message'),
+                 radioButtons('send_type', NULL, inline = TRUE,
+                              choices = c('Team checks' = 'checks', 'Missed places' = 'missed'), selected = 'checks'),
+                 conditionalPanel("input.send_type == 'checks'",
+                   p(class = 'hint', 'Lists every health area of the district: teams that reported every day (and which ',
+                     'did not), geo coverage so far, teams working mostly outside the district or their health area, ',
+                     'and a link to its GTS map.')),
+                 conditionalPanel("input.send_type == 'missed'",
+                   p(class = 'hint', 'For the mop-up: lists every health area of the district with the number of GTS ',
+                     'targeted areas not yet visited, its geo coverage so far, and a link to its GTS map.')),
                  div(class = 'mini-label', 'Language'),
                  radioButtons('send_lang', NULL, inline = TRUE, choices = MSG_LANGS, selected = 'en'))
           ),
@@ -993,7 +1000,8 @@ admin_server <- function(input, output, session, auth) {
     url <- if (source == 'gts') { g <- gts(); if (is.null(g)) rep(NA_character_, nrow(cov)) else gts_map_link(g, district(), cov$health_area_name) }
            else { links <- vb_get_mymaps(rid); links$url[match(cov$health_area_name, links$health_area_name)] }
     out <- data.frame(health_area = cov$health_area_name, n_places = n, has_data = cov$has_data, url = url,
-                      geo_pct = ifelse(cov$populated_cells > 0, 100 * cov$visited_cells / cov$populated_cells, NA_real_))
+                      geo_pct = ifelse(cov$populated_cells > 0, 100 * cov$visited_cells / cov$populated_cells, NA_real_),
+                      missed = as.integer(cov$populated_cells - cov$visited_cells))   # GTS targeted areas not visited
     # records from "Get latest checks" carry the per health area team checks
     rep <- tryCatch(jsonlite::fromJSON(vb_get_run(rid)$params)$ha_report, error = function(e) NULL)
     if (is.data.frame(rep) && nrow(rep)) {
@@ -1006,7 +1014,7 @@ admin_server <- function(input, output, session, auth) {
   prepare_messages <- function(rid) {
     tryCatch({
       run <- vb_get_run(rid)
-      lang <- isolate(msg_opts())$lang; src <- isolate(msg_opts())$source
+      lang <- isolate(msg_opts())$lang; src <- isolate(msg_opts())$source; type <- isolate(msg_opts())$type
       sups <- vb_get_supervisors(campaign_id(), district())
       sups <- sups[sups$health_area_name == '' & sup_ok(sups), ]
       areas <- msg_areas(rid, src)
@@ -1016,7 +1024,7 @@ admin_server <- function(input, output, session, auth) {
         tok <- existing$token[existing$supervisor_id == s$supervisor_id][1]
         if (is.na(tok)) tok <- new_token()
         data.frame(supervisor_id = s$supervisor_id, supervisor_name = s$supervisor_name, phone = s$phone, token = tok,
-                   message = district_message(district(), run$data_to, areas, lang, src, run_upto(rid)))
+                   message = district_message(district(), run$data_to, areas, lang, src, run_upto(rid), type))
       })
       if (length(msgs)) vb_upsert_dispatches(rid, dplyr::bind_rows(msgs), user())
       send_refresh(send_refresh() + 1)
@@ -1034,7 +1042,8 @@ admin_server <- function(input, output, session, auth) {
   msg_opts <- reactive({
     src <- 'gts'
     list(list = 'none', app = FALSE, mymaps = identical(src, 'mymaps'), pdf = FALSE, attach = FALSE,
-         map = list(size = 'A3', base = 'satellite', tracks = FALSE), lang = input$send_lang %||% 'en', source = src)
+         map = list(size = 'A3', base = 'satellite', tracks = FALSE), lang = input$send_lang %||% 'en', source = src,
+         type = input$send_type %||% 'checks')
   })
   observeEvent(list(input$main_tabs, input$send_run, msg_opts()), {
     req(input$main_tabs == 'send')
