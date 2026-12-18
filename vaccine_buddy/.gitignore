@@ -1,13 +1,8 @@
+# credentials
 .env
 rsconnect/
 
-# data, pulled files and outputs stay local
+# data
 data/
 *.rds
 *.gpkg
-*.docx
-*.pptx
-Rplots.pdf
-
-.Rproj.user/
-.Rhistory
