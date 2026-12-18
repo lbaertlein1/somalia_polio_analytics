@@ -2,7 +2,7 @@
 # was actually applied (building centre inside a regular OSM block, same rules as block_cells), sample health areas.
 # Same building labels (10 m), same rules as stage 3d: 2-point; scaled with beta and c from the stage 3d sample run (60%).
 # Paired cluster bootstrap over November team areas (1000 draws): J difference (street minus grid) with 95% CI.
-# Outputs: data/gts_data/ta_eval_stage3/grading/sample/paired_street_vs_grid60.csv
+# Outputs: ../vaccine_buddy/data/gts_data/ta_eval_stage3/grading/sample/paired_street_vs_grid60.csv
 source("scripts/ta_eval_helpers.R")
 source("scripts/ta_eval_schemes.R")
 set.seed(20261217); NB <- 1000

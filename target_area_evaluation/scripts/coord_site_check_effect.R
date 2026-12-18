@@ -1,5 +1,5 @@
 # Coordination site check, step 4: missed buildings by distance with listed, corrected and confirmed-only sites; clean review table.
-suppressMessages({ library(dplyr); library(tidyr) }); options(width = 200); GD <- "data/gts_data/"; OUT <- paste0(GD, "coord_site_check/"); S <- read.csv(paste0(OUT, "site_check.csv"))
+suppressMessages({ library(dplyr); library(tidyr) }); options(width = 200); GD <- "../vaccine_buddy/data/gts_data/"; OUT <- paste0(GD, "coord_site_check/"); S <- read.csv(paste0(OUT, "site_check.csv"))
 l <- readRDS(paste0(GD, "building_labels_nov2026/building_labels.rds")) %>% filter(!is.na(ha_id)); p <- sf::sf_project("EPSG:4326", "EPSG:32638", cbind(l$lon, l$lat)); i <- match(l$ha_id, S$ha_id); l$res <- S$result[i]; co <- S$result == "corrected"; cx <- ifelse(co, S$px, S$sx); cy <- ifelse(co, S$py, S$sy)
 l$d0 <- sqrt((p[, 1] - S$sx[i])^2 + (p[, 2] - S$sy[i])^2); l$d1 <- sqrt((p[, 1] - cx[i])^2 + (p[, 2] - cy[i])^2); b <- function(d) cut(d, c(-1, 250, 500, 750, 1000, 1500, 1e6), c("<250", "250-500", "500-750", "750-1000", "1000-1500", ">1500"))
 g <- function(k, d, nm) { z <- l[k, ]; z$b <- b(z[[d]]); z %>% group_by(b) %>% summarise(n = n(), pct = round(100 * mean(!visited), 1), .groups = "drop") %>% mutate(v = nm) }

@@ -2,7 +2,7 @@
 # and vs device points per building (1 point = ~2 device-minutes). Informs the adequacy threshold and the scaled rule.
 # Points: valid device points, all days (campaign + mop-up), counted inside each target area.
 # Target areas with >= 5 buildings (building centre in the target area).
-# Test mode: TA_TEST_HA=<health area name>. Outputs: data/gts_data/ta_eval_stage3/ (test_<HA>/ in test mode)
+# Test mode: TA_TEST_HA=<health area name>. Outputs: ../vaccine_buddy/data/gts_data/ta_eval_stage3/ (test_<HA>/ in test mode)
 source("scripts/ta_eval_helpers.R")
 suppressMessages({library(ggplot2); library(mgcv)})
 od <- paste0(TA_GD, "ta_eval_stage3/"); dir.create(od, showWarnings = FALSE)

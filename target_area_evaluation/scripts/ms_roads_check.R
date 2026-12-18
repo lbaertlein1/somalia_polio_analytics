@@ -1,7 +1,7 @@
 # Do Microsoft Road Detections (2025-04-28 release, ODbL, from Bing/Maxar/Airbus imagery) fill the OSM street gaps?
-# Input:  data/gts_data/ms_road_detections/som_roads.tsv (Somalia rows of Eastern_Africa.zip)
-# Output: data/gts_data/ms_road_detections/ms_roads_banadir.gpkg
-#         data/gts_data/ta_eval_stage2/s2_ms_roads_*.csv, s2_check_nostreet_ms_<district>.png
+# Input:  ../vaccine_buddy/data/gts_data/ms_road_detections/som_roads.tsv (Somalia rows of Eastern_Africa.zip)
+# Output: ../vaccine_buddy/data/gts_data/ms_road_detections/ms_roads_banadir.gpkg
+#         ../vaccine_buddy/data/gts_data/ta_eval_stage2/s2_ms_roads_*.csv, s2_check_nostreet_ms_<district>.png
 source("scripts/ta_eval_helpers.R")
 suppressMessages({library(geojsonsf); library(maptiles); library(terra)})
 md <- paste0(TA_GD, "ms_road_detections/"); od <- paste0(TA_GD, "ta_eval_stage2/")
@@ -47,7 +47,7 @@ for (dname in c("Kahda", "Danyile", "Garasbaley")) {
     st_transform(TA_UTM) %>% inner_join(lab %>% select(fid, visited), by = "fid")
   b3 <- st_transform(b, 3857); box3 <- st_transform(box, 3857)
   so <- st_transform(st_intersection(st_geometry(segs), box), 3857); sm <- st_transform(st_intersection(st_geometry(ms), box), 3857)
-  tl <- get_tiles(box3, provider = "Esri.WorldImagery", zoom = 19, crop = TRUE, cachedir = "data/gts_data/tiles_cache")
+  tl <- get_tiles(box3, provider = "Esri.WorldImagery", zoom = 19, crop = TRUE, cachedir = "../vaccine_buddy/data/gts_data/tiles_cache")
   f <- paste0(od, "s2_check_nostreet_ms_", tolower(dname), ".png")
   png(f, 1300, 1360, res = 125); par(mar = c(0, 0, 2, 0)); plotRGB(tl, axes = FALSE, mar = c(0, 0, 2, 0))
   plot(st_geometry(b3), col = ifelse(b3$visited, "#22DD2288", "#FF202088"), border = ifelse(b3$visited, "#00FF00", "#FF4040"), add = TRUE)

@@ -1,6 +1,6 @@
 # Stage 3c: build every target-area scheme for all Banadir health areas (November health areas).
 # Parallel over health areas (largest first); one .rds per health area so the run can resume.
-# Outputs: data/gts_data/ta_eval_stage3/schemes/per_ha/<ha_id>.rds, build_log.txt,
+# Outputs: ../vaccine_buddy/data/gts_data/ta_eval_stage3/schemes/per_ha/<ha_id>.rds, build_log.txt,
 #          then schemes_banadir.gpkg (one layer per version) + scheme_summary_banadir.csv
 # Usage: Rscript ta_eval_stage3c_build_all.R [workers=4]
 args <- commandArgs(TRUE); WORKERS <- if (length(args)) as.integer(args[1]) else 4
@@ -18,7 +18,7 @@ upgrade <- function(r) { names(r$res) <- sub("^Square grid", "Street-aligned gri
   r$res <- lapply(r$res, function(x) { x$version <- sub("^Square grid", "Street-aligned grid", x$version); x }); r$res <- r$res[intersect(names(r$res), VNAMES)]; r }
 
 HA <- st_read(paste0(TA_GD, "derived_v9/banadir_targeted_grid_revised_v9.gpkg"), layer = "health_areas", quiet = TRUE) %>% st_make_valid() %>% st_transform(TA_UTM)
-dens <- readRDS("data/gts_data/ta_eval_stage3/ha_density.rds")
+dens <- readRDS("../vaccine_buddy/data/gts_data/ta_eval_stage3/ha_density.rds")
 HA$nbld <- dens$buildings[match(HA$ha_id, dens$ha_id)]; HA$nbld[is.na(HA$nbld)] <- 0
 complete <- function(h) { f <- paste0(pd, h, ".rds"); if (!file.exists(f)) return(FALSE); r <- upgrade(readRDS(f)); r$nbld == 0 || all(VNAMES %in% names(r$res)) }
 todo <- HA$ha_id[order(-HA$nbld)]; todo <- todo[!vapply(todo, complete, TRUE)]
@@ -55,7 +55,7 @@ if (length(todo)) {
   cl <- parallel::makePSOCKcluster(WORKERS)
   parallel::clusterExport(cl, c("SCR", "HA", "pd", "logf", "VERSIONS", "VNAMES", "upgrade", "work"))
   parallel::clusterEvalQ(cl, { suppressMessages({ library(sf); library(dplyr) }); sf_use_s2(FALSE)
-    SEGS <- readRDS(paste0("data/gts_data/", "ta_eval_stage2/s2_street_segments.rds")); NULL })
+    SEGS <- readRDS(paste0("../vaccine_buddy/data/gts_data/", "ta_eval_stage2/s2_street_segments.rds")); NULL })
   t0 <- Sys.time(); n <- length(todo); done <- 0
   # load-balanced: each worker takes the next health area when free; progress printed as each finishes
   for (hid in parallel::parLapplyLB(cl, todo, work, chunk.size = 1)) NULL

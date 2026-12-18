@@ -4,11 +4,11 @@
 #   that moved <= 30 m in 2 min (~0.25 m/s; faster pieces are passing, not visiting).
 # Radius: main 10 m (visited), sensitivity 15 / 20 m (v15, v20); chosen 2026-12-17 from device GPS scatter and
 #   LQAS/RCA 'team did not visit' households. d_vb (distance to nearest point or path piece) is stored for any other radius.
-# Output: data/gts_data/building_labels_nov2026/building_labels.rds (one row per footprint, centroid lon/lat, no polygons;
+# Output: ../vaccine_buddy/data/gts_data/building_labels_nov2026/building_labels.rds (one row per footprint, centroid lon/lat, no polygons;
 #   join back to the footprint gpkg by fid).
 suppressMessages({library(sf); library(dplyr)})
 sf_use_s2(FALSE)
-root <- "data/gts_data/"
+root <- "../vaccine_buddy/data/gts_data/"
 vb <- paste0(root, "pull_1256/")
 out_dir <- paste0(root, "building_labels_nov2026/"); dir.create(out_dir, showWarnings = FALSE)
 UTM <- 32638

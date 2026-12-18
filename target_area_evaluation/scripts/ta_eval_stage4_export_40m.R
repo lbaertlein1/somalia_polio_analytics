@@ -4,7 +4,7 @@
 #   health-area total equals the November health-area total;
 #   new cells outside every November target area get 0 (flagged pop_src = "none").
 # admin_link: November district and health-area indices only (team-area level dropped -- ASSUMED acceptable to GTS).
-# Output: data/gts_data/ta_eval_stage3/final/banadir_target_areas_40m_<date>.shp
+# Output: ../vaccine_buddy/data/gts_data/ta_eval_stage3/final/banadir_target_areas_40m_<date>.shp
 source("scripts/ta_eval_helpers.R")
 suppressMessages(library(jsonlite))
 VER <- "Street-aligned grid 40 m"; CS <- 40

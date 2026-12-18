@@ -4,7 +4,7 @@
 #   3. Where misses are     OSM streets split at intersections; a street segment is travelled if >= 50% of its length
 #                           is within 10 m of device data; each missed building classed by its nearest segment
 #   4. GPS error            scatter of points while a device sits still
-# Outputs: data/gts_data/ta_eval_stage2/
+# Outputs: ../vaccine_buddy/data/gts_data/ta_eval_stage2/
 source("scripts/ta_eval_helpers.R")
 suppressMessages({library(igraph); library(ggplot2)})
 od <- paste0(TA_GD, "ta_eval_stage2/"); dir.create(od, showWarnings = FALSE)

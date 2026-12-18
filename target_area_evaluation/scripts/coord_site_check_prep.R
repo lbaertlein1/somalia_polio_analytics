@@ -1,5 +1,5 @@
 # Coordination site check, step 1: where each device was at the start and end of each day (all recorded points, incl. those flagged invalid, because a device standing still may be flagged).
-suppressMessages({ library(dplyr); library(sf) }); options(width = 200); GD <- "data/gts_data/"; d <- paste0(GD, "pull_1256/"); OUT <- paste0(GD, "coord_site_check/"); dir.create(OUT, showWarnings = FALSE)
+suppressMessages({ library(dplyr); library(sf) }); options(width = 200); GD <- "../vaccine_buddy/data/gts_data/"; d <- paste0(GD, "pull_1256/"); OUT <- paste0(GD, "coord_site_check/"); dir.create(OUT, showWarnings = FALSE)
 k <- c("id", "Team_Code", "IMEI", "GPS_Timestamp_UTC", "Lat", "Lon", "Accuracy", "Speed_mps")
 g <- bind_rows(readRDS(paste0(d, "track_all.rds"))[k], bind_rows(lapply(list.files(paste0(d, "pull_20261214"), "^track_valid_.*rds$", full.names = TRUE), function(f) readRDS(f)[k]))) %>% distinct(id, .keep_all = TRUE) %>% filter(!is.na(Lat), !is.na(Lon))
 g$ts <- as.numeric(as.POSIXct(substr(g$GPS_Timestamp_UTC, 1, 19), format = "%Y-%m-%dT%H:%M:%S", tz = "UTC")) + 3 * 3600; g$day <- as.Date(as.POSIXct(g$ts, origin = "1970-01-01", tz = "UTC")); g$h <- (g$ts %% 86400) / 3600; p <- sf_project("EPSG:4326", "EPSG:32638", cbind(g$Lon, g$Lat)); g$x <- p[, 1]; g$y <- p[, 2]

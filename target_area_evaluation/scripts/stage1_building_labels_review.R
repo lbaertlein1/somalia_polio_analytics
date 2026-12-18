@@ -1,11 +1,11 @@
 # Stage 1 review of the building labels (label_buildings_vb_nov2026.R):
 #   tidy columns, Banadir totals, LQAS / RCA household sense check, sample satellite maps.
-# Outputs in data/gts_data/building_labels_nov2026/: building_labels.rds (tidied), stage1_*.csv, stage1_map_*.png
+# Outputs in ../vaccine_buddy/data/gts_data/building_labels_nov2026/: building_labels.rds (tidied), stage1_*.csv, stage1_map_*.png
 suppressMessages({library(sf); library(dplyr); library(maptiles); library(terra)})
 sf_use_s2(FALSE)
 root <- "../"
 gd <- paste0(root, "vaccine_buddy/data/gts_data/"); od <- paste0(gd, "building_labels_nov2026/"); UTM <- 32638
-tiles <- "data/gts_data/tiles_cache"
+tiles <- "../vaccine_buddy/data/gts_data/tiles_cache"
 
 # ---- tidy: computed footprint area vs the file's own area_m2 ----
 lab <- readRDS(paste0(od, "building_labels.rds"))

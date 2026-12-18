@@ -1,6 +1,6 @@
 # Charts for the concise target-area report (v2), from saved tables only.
 suppressMessages({ library(dplyr); library(tidyr); library(ggplot2); library(patchwork) })
-GD <- "data/gts_data/"; FD <- paste0(GD, "ta_eval_stage3/report/figs_v2/"); INK <- "#333333"; CM <- "#d99a00"; CV <- "#2b7bba"
+GD <- "../vaccine_buddy/data/gts_data/"; FD <- paste0(GD, "ta_eval_stage3/report/figs_v2/"); INK <- "#333333"; CM <- "#d99a00"; CV <- "#2b7bba"
 th <- theme_minimal(base_size = 10) + theme(panel.grid.minor = element_blank(), axis.text = element_text(colour = INK), axis.title = element_text(colour = INK, size = 9), plot.title = element_text(size = 9.5, face = "bold", colour = INK), plot.title.position = "plot")
 sv <- function(n, g, w = 6.5, h) ggsave(paste0(FD, n, ".png"), g, width = w, height = h, dpi = 200, bg = "white")
 p <- read.csv(paste0(GD, "ta_eval_stage2/s2_1_missed_patch_sizes.csv")); L <- c("1", "2-5", "6-20", "21-50", "51-200", ">200"); p <- p[match(L, p$size), ]; p$lb <- factor(paste0(c("1", "2\u20135", "6\u201320", "21\u201350", "51\u2013200", "Over 200"), "\n", c("", "about 16 m wide", "about 55 m", "about 135 m", "about 250 m", "about 520 m")), levels = paste0(c("1", "2\u20135", "6\u201320", "21\u201350", "51\u2013200", "Over 200"), "\n", c("", "about 16 m wide", "about 55 m", "about 135 m", "about 250 m", "about 520 m")))

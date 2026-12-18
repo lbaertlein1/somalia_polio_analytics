@@ -1,6 +1,6 @@
 # Coordination site check, step 3: confirm, correct or leave each listed site. Nothing is written to the registry or database.
 # Shared places (used by teams of 4+ health areas) are set aside first. Best place = most team-day starts/ends within 60 m.
-suppressMessages({ library(dplyr); library(sf) }); sf_use_s2(FALSE); options(width = 230); GD <- "data/gts_data/"; OUT <- paste0(GD, "coord_site_check/"); R0 <- 60
+suppressMessages({ library(dplyr); library(sf) }); sf_use_s2(FALSE); options(width = 230); GD <- "../vaccine_buddy/data/gts_data/"; OUT <- paste0(GD, "coord_site_check/"); R0 <- 60
 S <- read.csv(paste0(OUT, "peaks_raw.csv")) %>% select(district, ha_id, ha_name, facility_name, facility_type, lat, lon, sx, sy, all_teams, all_places); L <- readRDS(paste0(OUT, "still_places.rds"))
 cells <- st_is_within_distance(P <- st_as_sf(L, coords = c("x", "y"), crs = 32638, remove = FALSE), P, R0); hi <- as.integer(factor(L$ha_id)); L$nha <- vapply(cells, function(i) length(unique(hi[i])), 1L)
 # a listed site can itself be a busy place: keep places within 100 m of the area's own listed site

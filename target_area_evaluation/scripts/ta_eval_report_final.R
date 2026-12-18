@@ -1,6 +1,6 @@
 # Concise technical report on target areas (final, 2026-12-18). Figures: ta_eval_report_v2_maps.R, ta_eval_report_v2_charts.R, ta_eval_stage3j_survey_check.R.
 suppressMessages({ library(officer); library(flextable); library(dplyr); library(tidyr) })
-GD <- "data/gts_data/"; GR <- paste0(GD, "ta_eval_stage3/grading/"); RD <- paste0(GD, "ta_eval_stage3/report/"); FD <- paste0(RD, "figs_v2/")
+GD <- "../vaccine_buddy/data/gts_data/"; GR <- paste0(GD, "ta_eval_stage3/grading/"); RD <- paste0(GD, "ta_eval_stage3/report/"); FD <- paste0(RD, "figs_v2/")
 F <- "Calibri"; NAVY <- "#1f3b57"
 TXT <- fp_text(font.size = 11, font.family = F); CAP <- fp_text(font.size = 9.5, font.family = F, color = "#444444", italic = TRUE)
 doc <- read_docx()

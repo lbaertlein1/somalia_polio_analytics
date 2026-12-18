@@ -9,7 +9,7 @@ from pptx.enum.text import PP_ALIGN as AL, MSO_ANCHOR as AN
 from pptx.chart.data import CategoryChartData
 from pptx.enum.chart import XL_CHART_TYPE as XT, XL_LABEL_POSITION as LP
 from PIL import Image
-D = os.path.dirname(os.path.dirname(os.path.abspath(__file__))).replace('\\', '/') + '/data/gts_data/ta_eval_stage3/deck/'
+D = os.path.dirname(os.path.dirname(os.path.abspath(__file__))).replace('\\', '/') + '/../vaccine_buddy/data/gts_data/ta_eval_stage3/deck/'
 H=C.from_string; NAVY,INK,GR,VIS,MISS,RED,WH,EDGE,GOLD=map(H,('1F3B5C','333333','666666','35C8FF','FFE100','FF1238','FFFFFF','8A97A8','D99A00'))
 C5=('FFFFB2','FECC5C','FD8D3C','F03B20','99000D')
 p=Presentation(); p.slide_width,p.slide_height=I(13.333),I(7.5); L=p.slide_layouts[5]

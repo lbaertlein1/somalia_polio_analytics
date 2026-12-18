@@ -12,7 +12,7 @@
 # CIs: cluster bootstrap over November team areas (200 replicates). GPS jitter: 20 replicates, each device point
 # moved by a random distance (log-normal fitted to the stationary scatter p50 2.6 m / p90 15.4 m; ASSUMED shape)
 # in a random direction. Burden: target areas, size, share of buildings in target areas classed not visited.
-# Test mode: TA_TEST_HA=<health area name> (schemes read from per_ha/). Outputs: data/gts_data/ta_eval_stage3/grading/
+# Test mode: TA_TEST_HA=<health area name> (schemes read from per_ha/). Outputs: ../vaccine_buddy/data/gts_data/ta_eval_stage3/grading/
 source("scripts/ta_eval_helpers.R")
 suppressMessages(library(ggplot2))
 set.seed(20261217)
@@ -36,7 +36,7 @@ if (!is.null(SIDS)) { lab <- lab %>% filter(ha_id %in% SIDS); od <- paste0(od, i
 dir.create(od, recursive = TRUE, showWarnings = FALSE)
 xy <- sf_project("EPSG:4326", paste0("EPSG:", TA_UTM), cbind(lab$lon, lab$lat)); lab$x <- xy[, 1]; lab$y <- xy[, 2]
 cen <- st_as_sf(lab[, c("x", "y")], coords = c("x", "y"), crs = TA_UTM)
-dens <- readRDS("data/gts_data/ta_eval_stage3/ha_density.rds")
+dens <- readRDS("../vaccine_buddy/data/gts_data/ta_eval_stage3/ha_density.rds")
 lab$dband <- as.character(cut(dens$b_per_ha[match(lab$ha_id, dens$ha_id)], c(0, 10, 25, 40, Inf), right = FALSE,
                               labels = c("<10 buildings/ha", "10-24", "25-39", "40+")))
 lab$dband[is.na(lab$dband)] <- "outside health areas"; lab$district[is.na(lab$district)] <- "outside health areas"

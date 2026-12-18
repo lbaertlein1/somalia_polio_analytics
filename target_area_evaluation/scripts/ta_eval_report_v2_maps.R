@@ -2,7 +2,7 @@
 source("scripts/ta_eval_helpers.R")
 suppressMessages({ library(ggplot2); library(patchwork); library(maptiles); library(terra) })
 what <- commandArgs(TRUE)[1]; E3 <- paste0(TA_GD, "ta_eval_stage3/"); FD <- paste0(E3, "report/figs_v2/"); dir.create(FD, recursive = TRUE, showWarnings = FALSE)
-TC <- "data/gts_data/tiles_cache"
+TC <- "../vaccine_buddy/data/gts_data/tiles_cache"
 RED <- "#ff1238"; VIS <- "#35c8ff"; MISS <- "#ffe100"; INK <- "#333333"
 lab <- readRDS(paste0(TA_GD, "building_labels_nov2026/building_labels.rds")); xy <- sf_project("EPSG:4326", paste0("EPSG:", TA_UTM), cbind(lab$lon, lab$lat)); lab$x <- xy[, 1]; lab$y <- xy[, 2]
 sv <- function(n, g, w = 6.5, h) ggsave(paste0(FD, n, ".png"), g, width = w, height = h, dpi = 200, bg = "white")
