@@ -1,0 +1,14 @@
+# Survey check of the building labels: distance from each surveyed household to the nearest device track, by whether the household reported that the team did not visit.
+# LQAS (after the campaign), tracks from all days. RCA not used: only 14 households reported that the team did not visit (user decision 2026-12-18).
+source("scripts/ta_eval_helpers.R"); suppressMessages({ library(ggplot2); library(patchwork) })
+D <- readRDS(paste0(TA_ROOT, "snid_nov2026_monitoring_app/data/app_data.rds")); GR <- paste0(TA_GD, "ta_eval_stage3/grading/"); FD <- paste0(TA_GD, "ta_eval_stage3/report/figs_v2/")
+lq <- D$lqas_h %>% filter(region == "BAN") %>% transmute(src = "LQAS", lon, lat, nv = cat == "tdnv")
+h <- lq; p <- sf_project("EPSG:4326", paste0("EPSG:", TA_UTM), cbind(h$lon, h$lat)); H <- st_as_sf(data.frame(x = p[, 1], y = p[, 2]), coords = c("x", "y"), crs = TA_UTM)
+V <- load_vb(); nd <- function(a, b) as.numeric(st_distance(a, b[st_nearest_feature(a, b)], by_element = TRUE)); h$d <- pmin(nd(H, V$pts), nd(H, V$seg30))
+stopifnot(!anyNA(h$d)); ci <- function(x, n) 100 * prop.test(x, n, correct = FALSE)$conf.int
+R <- bind_rows(lapply("LQAS", function(q) bind_rows(lapply(c(5, 10, 15, 20, 30), function(r) bind_rows(lapply(c(TRUE, FALSE), function(g) { z <- h$d[h$src == q & h$nv == g]; x <- sum(z <= r); data.frame(src = q, not_visited = g, r, near = x, n = length(z), pct = 100 * x / length(z), lo = ci(x, length(z))[1], hi = ci(x, length(z))[2]) }))))))
+print(R %>% mutate(across(pct:hi, round))); write.csv(R, paste0(GR, "survey_check.csv"), row.names = FALSE)
+G <- c("Reported the team did not visit", "All other households"); R$g <- factor(ifelse(R$not_visited, G[1], G[2]), G); R$r <- factor(R$r)
+pn <- function(q, t) ggplot(R[R$src == q, ], aes(r, pct, fill = g)) + annotate("rect", xmin = 1.5, xmax = 2.5, ymin = 0, ymax = 108, fill = "#eeeeee") + geom_col(position = position_dodge(.78), width = .7) + geom_errorbar(aes(ymin = lo, ymax = hi), position = position_dodge(.78), width = .18, linewidth = .35, colour = "#333333") + geom_text(aes(y = hi, label = sprintf("%.0f", pct)), position = position_dodge(.78), vjust = -.4, size = 2.6, colour = "#333333") +
+  scale_fill_manual(values = c("#d99a00", "#2b7bba"), name = NULL) + scale_y_continuous(limits = c(0, 112), breaks = seq(0, 100, 25), expand = c(0, 0)) + labs(x = "Distance to the nearest track (m)", y = if (q == "LQAS") "Households with a track within\nthis distance (%)" else NULL, title = t) + theme_minimal(base_size = 10) + theme(panel.grid.minor = element_blank(), panel.grid.major.x = element_blank(), plot.title = element_text(size = 9.5, face = "bold", colour = "#333333"), legend.position = "bottom", legend.key.size = unit(10, "pt"))
+ggsave(paste0(FD, "survey.png"), pn("LQAS", NULL), width = 4.8, height = 3, dpi = 200, bg = "white"); msg("done")

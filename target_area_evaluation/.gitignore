@@ -1,0 +1,7 @@
+# credentials
+.env
+
+# data
+data/
+*.rds
+*.gpkg
