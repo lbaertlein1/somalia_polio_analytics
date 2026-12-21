@@ -1599,8 +1599,8 @@ healthAreaTabServer <- function(
         ),
         div(
           style = 'font-size:13px;color:#475569;line-height:1.6;',
-          tags$p('Publish this submission as ', tags$strong(district() %||% 'this district'),
-                 "'s health area map?")
+          tags$p('Publish this submission as ', tags$strong(paste0(district() %||% 'this district', "'s")),
+                 'health area map?')
         )
       ))
     }

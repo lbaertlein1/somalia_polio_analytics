@@ -204,7 +204,8 @@ campaignScopeTabServer <- function(
       show_pop_raster      = controls$show_pop_raster,
       show_friction_raster = controls$show_friction_raster,
       pop_table            = reactive(rv$pop_table),
-      in_vertex_mode       = in_vertex_mode
+      in_vertex_mode       = in_vertex_mode,
+      name_col_label       = "Scope"
     )
 
     recompute_population_table <- function(assignments) {

@@ -276,8 +276,16 @@ teamAreaControlsServer <- function(id, campaign_id = reactive(NULL)) {
     # Resets every user-adjustable control back to default -- see
     # mod_health_area_controls.R's identical reset_controls() for why
     # this exists and how the parent tab calls it.
+    # Brush in proportion to the health area: a tenth of its width, 50-1000 m
+    brush_default <- reactiveVal(1000L)
+    set_brush_for_width <- function(width_m) {
+      d <- suppressWarnings(as.integer(round(width_m / 10 / 50) * 50))
+      if (length(d) != 1 || is.na(d)) return(invisible(NULL))
+      d <- min(1000L, max(50L, d)); brush_default(d)
+      updateSliderInput(session, 'brush_m_ui', value = d)
+    }
     reset_controls <- function() {
-      updateSliderInput(session, 'brush_m_ui', value = 1000)
+      updateSliderInput(session, 'brush_m_ui', value = isolate(brush_default()))
       updateCheckboxInput(session, 'show_pop_raster', value = show_pop_default)
       updateCheckboxInput(session, 'show_friction_raster', value = FALSE)
       updateCheckboxInput(session, 'boundary_only', value = boundary_only_default)
@@ -313,7 +321,8 @@ teamAreaControlsServer <- function(id, campaign_id = reactive(NULL)) {
       follow_streets          = reactive(!isFALSE(input$follow_streets)),
       one_bank                = reactive(!isFALSE(input$one_bank)),
       has_river               = has_river,
-      reset_controls          = reset_controls
+      reset_controls          = reset_controls,
+      set_brush_for_width     = set_brush_for_width
     )
   })
 }

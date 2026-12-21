@@ -193,12 +193,14 @@ healthAreaPopulationServer <- function(
     
     # Legend
     output$legend_ui <- renderUI({
-      selected_name <- active_dfa_rv() %||% starter_dfa_names[1]
+      selected_name <- active_dfa_rv() %||% ''
+      # "Other health areas" / "Other team areas"; none on Campaign Scope
+      others <- switch(name_col_label, 'Health Area' = 'Other health areas', 'Team Area' = 'Other team areas', NULL)
       # Same rule as the table above: no area reads as "selected" while
       # refining, so the legend's highlighted-area row is hidden entirely
       # rather than frozen at whatever was active before Refine Boundaries
       # was clicked.
-      show_selected <- !isTRUE(in_vertex_mode()) &&
+      show_selected <- !isTRUE(in_vertex_mode()) && nzchar(selected_name) &&
         !(selected_name %in% c("Inaccessible", "Unpopulated"))
       
       raster_cols     <- pop_palette(5)
@@ -210,9 +212,9 @@ healthAreaPopulationServer <- function(
           if (show_selected) div(class = "legend-row",
                                  tags$span(class = "legend-box", style = paste0("background:", selected_fill_color, ";")),
                                  tags$span(selected_name)),
-          div(class = "legend-row",
+          if (!is.null(others)) div(class = "legend-row",
               tags$span(class = "legend-box", style = paste0("background:", nonselected_fill_color, ";")),
-              tags$span("Other Health Areas")),
+              tags$span(others)),
           div(class = "legend-row",
               tags$span(class = "legend-box",
                         style = paste0("background:", special_fill_colors[["Inaccessible"]],

@@ -432,8 +432,8 @@ teamAreaTabServer <- function(
           style = 'font-size:12px;color:#475569;margin-bottom:12px;',
           'Optionally enter a Field Target U5 for any team. Target Population shows the current figure ',
           'for that team -- a Field Target U5 entered here replaces it for that team only. It doesn\'t change ',
-          'the health area\'s own Target Population or any other team\'s figure. Leave blank to keep using ',
-          'the estimate.'
+          'the health area\'s own Target Population or any other team\'s figure. Each box starts at the ',
+          'current estimate: change it only where you have a field figure.'
         ),
         div(
           style = paste0('display:grid;grid-template-columns:',
@@ -712,6 +712,10 @@ teamAreaTabServer <- function(
         lapply(unlist(why), function(w) div(style = 'font-size:11px;color:#94a3b8;margin-bottom:4px;', w)))
     })
     observeEvent(health_area_name(), { draw_rv(list(method = 'travel', id = 0L)); redrawing(FALSE); rv$from_tracks <- NULL }, ignoreInit = TRUE, priority = 10)
+    observeEvent(selected_health_area_sf(), {
+      w <- tryCatch(calc_district_max_dim(selected_health_area_sf()), error = function(e) NA_real_)
+      controls$set_brush_for_width(w)
+    }, ignoreInit = TRUE)
     observe({ req(tab_active(), nzchar(health_area_name() %||% '')); controls$set_starting_map(track_sources()[1][[1]], NULL, !is.null(rv$from_tracks), always = TRUE) })
     observeEvent(controls$draw_again_click(), {
       req(tab_active(), !is.null(rv$grid_sf))
@@ -1218,6 +1222,9 @@ teamAreaTabServer <- function(
         }
       } else {
         team_grid_fixed_rv(list(fixed = FALSE, spec = NULL))
+        # A new, empty map ("Start blank"): nothing to restore, so the
+        # planning window still offers drawing from team tracks.
+        return()
       }
       if (!is.null(rv$grid_sf)) .apply_restore(snap) else pending_restore(snap)
       # priority = -1: runs after the health_area_name() reset above when
@@ -1495,8 +1502,8 @@ teamAreaTabServer <- function(
         ),
         div(
           style = 'font-size:13px;color:#475569;line-height:1.6;',
-          tags$p('Set this submission as ', tags$strong(health_area_name() %||% 'this health area'),
-                "'s published team map?")
+          tags$p('Set this submission as ', tags$strong(paste0(health_area_name() %||% 'this health area', "'s")),
+                'published team map?')
         )
       ))
     }

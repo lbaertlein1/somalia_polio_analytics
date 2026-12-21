@@ -209,9 +209,16 @@ healthAreaControlsServer <- function(id, campaign_id = reactive(NULL)) {
                         value = min(BRUSH_MAX, val + BRUSH_STEP))
     }, ignoreInit = TRUE)
     
-    # set_brush_limits kept for API compatibility but is now a no-op —
-    # the slider has a fixed range independent of district size.
-    set_brush_limits <- function(brush_limits) invisible(NULL)
+    # The slider's range is fixed; each district starts at a brush in
+    # proportion to its size (calc_brush_limits()$default, a tenth of its
+    # width), so a small city district doesn't start wider than itself.
+    brush_default <- reactiveVal(5000L)
+    set_brush_limits <- function(brush_limits) {
+      d <- suppressWarnings(as.integer(round((brush_limits$default %||% 5000) / BRUSH_STEP) * BRUSH_STEP))
+      if (length(d) != 1 || is.na(d)) return(invisible(NULL))
+      d <- min(BRUSH_MAX, max(BRUSH_MIN, d)); brush_default(d)
+      updateSliderInput(session, 'brush_m_ui', value = d)
+    }
 
     # Drives output$paint_step_ui/output$refine_step_ui below via a plain
     # reactiveVal, rather than toggling visibility with shinyjs::show/hide
@@ -324,7 +331,7 @@ healthAreaControlsServer <- function(id, campaign_id = reactive(NULL)) {
     # rendered); vertex_mode_active/smoothness/stiffness reset via their
     # own reactiveVals directly, per the comment above.
     reset_controls <- function() {
-      updateSliderInput(session, 'brush_m_ui', value = 5000)
+      updateSliderInput(session, 'brush_m_ui', value = isolate(brush_default()))
       updateCheckboxInput(session, 'show_pop_raster', value = show_pop_default)
       updateCheckboxInput(session, 'show_friction_raster', value = FALSE)
       updateCheckboxInput(session, 'boundary_only', value = boundary_only_default)

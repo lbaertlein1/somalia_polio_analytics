@@ -320,6 +320,30 @@
 #' "No"); district-level Unpopulated / Inaccessible areas are added as-is.
 #' Only for the GIS layers (shp/kml/geojson) -- the team population CSV
 #' stays mapped teams only.
+#' A health area's team areas as exported: run through clean_boundaries()
+#' inside that health area's outline (boundary_engine.R), so a team map drawn
+#' on an older outline doesn't reach outside its health area, and gaps,
+#' overlaps, spikes and stray pieces are gone. Then repaired, so GIS software
+#' reads every shape as valid. The stored map is not changed.
+.export_clean_teams <- function(geom, ha_sf, han) {
+  if (is.null(ha_sf) || !all(c('dfa_name') %in% names(geom)) || !'dfa_name' %in% names(ha_sf)) return(.export_valid(geom))
+  cv <- ha_sf[as.character(ha_sf$dfa_name) == han, , drop = FALSE]
+  if (!nrow(cv)) return(.export_valid(geom))
+  canvas <- sf::st_sf(geometry = sf::st_union(sf::st_geometry(sf::st_transform(cv, 4326))))
+  g <- sf::st_transform(geom, 4326)
+  out <- tryCatch(suppressMessages(suppressWarnings(clean_boundaries(g[, 'dfa_name'], canvas))), error = function(e) NULL)
+  if (is.null(out) || !nrow(out)) return(.export_valid(g))
+  i <- match(as.character(out$dfa_name), as.character(g$dfa_name))
+  .export_valid(sf::st_sf(sf::st_drop_geometry(g)[i, , drop = FALSE], geometry = sf::st_geometry(out)))
+}
+
+#' Valid polygons only (on the plane and on the sphere), nothing empty.
+.export_valid <- function(x) {
+  if (is.null(x) || !nrow(x)) return(x)
+  x <- tryCatch(suppressMessages(suppressWarnings(s2_repair_polygons(x))), error = function(e) suppressWarnings(sf::st_make_valid(x)))
+  x[!sf::st_is_empty(x), , drop = FALSE]
+}
+
 .team_layer_filled <- function(team_sf, ha_sf, ids) {
   if (is.null(ha_sf) || nrow(ha_sf) == 0 || !'dfa_name' %in% names(ha_sf)) return(team_sf)
   ids <- ids %||% list(); res <- c('Unpopulated', 'Inaccessible')
@@ -423,6 +447,7 @@ build_district_download_v2 <- function(file, district_name, zone = '', region = 
       if (is.null(tv)) return(NULL)
       geom <- tv$snap$smoothed_team_sf %||% tv$snap$saved_team_sf
       if (is.null(geom) || nrow(geom) == 0) return(NULL)
+      geom <- .export_clean_teams(geom, ha_sf, han)
       geom$health_area <- han
       geom$ha_id  <- tv$health_area_id %||% NA_character_
       geom$fac_id <- tv$facility_id %||% NA_character_; geom$ta_id <- vapply(as.character(geom$dfa_name %||% rep(NA_character_, nrow(geom))), function(n) as.character(tv$snap$team_ids[[n]] %||% NA_character_), character(1), USE.NAMES = FALSE)
@@ -696,6 +721,7 @@ build_campaign_download_v2 <- function(file, campaign_id, format = 'geojson', pr
         if (is.null(tv)) return(NULL)
         geom <- tv$snap$smoothed_team_sf %||% tv$snap$saved_team_sf
         if (is.null(geom) || nrow(geom) == 0) return(NULL)
+        geom <- .export_clean_teams(geom, ha_sf, han)
         geom$health_area <- han
         geom$ha_id  <- tv$health_area_id %||% NA_character_
         geom$fac_id <- tv$facility_id %||% NA_character_; geom$ta_id <- vapply(as.character(geom$dfa_name %||% rep(NA_character_, nrow(geom))), function(n) as.character(tv$snap$team_ids[[n]] %||% NA_character_), character(1), USE.NAMES = FALSE)

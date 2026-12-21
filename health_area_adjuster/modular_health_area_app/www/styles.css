@@ -538,3 +538,7 @@ table.dataTable tbody td.selected {
 /* Full-screen map: above the page, below windows (1050) and notices */
 .paint-fullscreen { position: fixed !important; inset: 0; width: 100vw !important; height: 100vh !important; z-index: 1040; }
 .paint-fs-btn { font-size: 16px; }
+
+/* fluidPage has no side padding here, so its rows must not reach 15 px past the
+   window either (that made the page scroll sideways and cut off the header). */
+#main_app .tab-pane > .row { margin-left: 0; margin-right: 0; }

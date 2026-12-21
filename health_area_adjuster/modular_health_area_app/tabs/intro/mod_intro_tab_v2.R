@@ -526,7 +526,10 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
     }
 
     # ── Campaign choices ──────────────────────────────────────────────────────
+    # Read again each time this tab is shown, so a campaign an admin has just
+    # created or renamed appears without reloading the page.
     observe({
+      req(identical(active_tab(), 'tab_intro'))
       campaigns <- tryCatch(db_get_campaigns(pool, active_only = TRUE), error = function(e) NULL)
       if (is.null(campaigns) || nrow(campaigns) == 0) {
         updateSelectInput(session, 'campaign',
@@ -534,15 +537,12 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
         return()
       }
       choices <- setNames(as.character(campaigns$campaign_id), campaigns$campaign_name)
-      # Defaults to the top campaign in the list (choices[1] -- campaigns
-      # come back ORDER BY created_at DESC from db_get_campaigns(), so
-      # this is the most recently created active campaign) rather than
-      # leaving the picker blank. "Select campaign..." stays available
-      # as an option for anyone who wants to explicitly clear it, just
-      # never the default.
+      # Keeps the campaign already chosen; otherwise the top of the list,
+      # the latest start date (the practice campaign, with none, is last).
+      cur <- isolate(input$campaign) %||% ''
       updateSelectInput(session, 'campaign',
                         choices = c(setNames('', 'Select campaign...'), choices),
-                        selected = unname(choices[1]))
+                        selected = if (nzchar(cur) && cur %in% choices) cur else unname(choices[1]))
     })
 
     campaign_id <- reactive({

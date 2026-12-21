@@ -194,7 +194,7 @@ db_get_campaigns <- function(pool, active_only = TRUE) {
                 .TEAM_AREAS_ON_SQL, " AS team_areas_enabled
           FROM campaigns c")
   if (active_only) sql <- paste(sql, "WHERE is_active = TRUE")
-  sql <- paste(sql, "ORDER BY start_date DESC, created_at DESC")
+  sql <- paste(sql, "ORDER BY start_date DESC NULLS LAST, created_at DESC")   # practice campaign (no date) last
   tryCatch(.db_query(pool, sql), error = function(e) { cat('[db] get_campaigns error:', e$message, '\n'); NULL })
 }
 
@@ -1212,7 +1212,7 @@ db_get_campaign_progress <- function(pool, campaign_id) {
       FROM mapping_versions
       LEFT JOIN (
         SELECT district_name AS tav_district_name, campaign_id AS tav_campaign_id,
-               COUNT(DISTINCT health_area_name) AS team_area_count
+               COUNT(DISTINCT health_area_name)::int AS team_area_count
         FROM team_area_versions
         WHERE is_shared = TRUE AND archived_at IS NULL
         GROUP BY district_name, campaign_id

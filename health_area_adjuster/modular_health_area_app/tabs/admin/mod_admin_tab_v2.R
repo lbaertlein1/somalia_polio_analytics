@@ -388,7 +388,7 @@ adminTabServer <- function(id, districts_shp, username_r = reactive('admin')) {
       })
 
       showModal(modalDialog(
-        title = 'Manage districts for this campaign', size = 'l', easyClose = TRUE,
+        title = paste('Manage districts:', campaigns_rv()$campaign_name[match(cid, campaigns_rv()$campaign_id)]), size = 'l', easyClose = TRUE,
         footer = tagList(
           modalButton('Cancel'),
           actionButton(session$ns('save_manage_districts'), 'Save', class = 'btn btn-primary')
@@ -543,7 +543,7 @@ adminTabServer <- function(id, districts_shp, username_r = reactive('admin')) {
       cid   <- pending_carry_forward_cid(); req(!is.null(cid))
       dists <- pending_carry_forward_districts() %||% character(0)
       removeModal()
-      n_ok <- 0L
+      n_ok <- 0L; failed <- character()
       for (dn in dists) {
         checked <- isTRUE(input[[paste0('carry_fwd_', gsub('[^A-Za-z0-9]+', '_', dn))]])
         if (!checked) next
@@ -551,9 +551,11 @@ adminTabServer <- function(id, districts_shp, username_r = reactive('admin')) {
           db_carry_forward_district_to_campaign(pool, cid, dn, current_user()),
           error = function(e) { cat('[admin] carry_forward error for', dn, ':', e$message, '\n'); NULL }
         )
-        if (!is.null(res)) n_ok <- n_ok + 1L
+        if (!is.null(res)) n_ok <- n_ok + 1L else failed <- c(failed, dn)
       }
-      showNotification(sprintf('Carried forward %d district(s).', n_ok), type = 'message', duration = 3)
+      showNotification(sprintf('Carried forward %d district(s).', n_ok), type = 'message', duration = 4)
+      if (length(failed)) showNotification(paste('Could not be carried forward:', paste(failed, collapse = ', '),
+                                                 '-- they start blank. See the R console for the reason.'), type = 'error', duration = 15)
       pending_carry_forward_cid(NULL); pending_carry_forward_districts(NULL)
       refresh_progress()
     }, ignoreInit = TRUE)
