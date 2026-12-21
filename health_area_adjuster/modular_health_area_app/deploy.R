@@ -4,17 +4,16 @@ options(rsconnect.max.bundle.size = 10 * 1024^3)
 
 all_files <- rsconnect::listBundleFiles(getwd())$contents
 
-# Folders that are pipeline inputs/scratch only -- never deployed.
-rscignore <- c(
-  "data/osm_inputs",
-  "data/land_surface_cache",
-  "data/terra_temp",
-  "tests"   # test code and copies of campaign maps
-)
+# Only what the app uses is sent. Exports, database backups, scripts and tests
+# that sit in this folder stay on this computer.
+app_top  <- c("global.R", "ui.R", "server.R", ".env", "bfs_propagate.cpp")
+app_dirs <- c("bfsprop/", "cache/", "data/", "helpers/", "odk_forms/", "tabs/", "www/")
+wanted   <- all_files %in% app_top | Reduce(`|`, lapply(app_dirs, startsWith, x = all_files))
 
-exclude <- all_files[sapply(all_files, function(f) {
-  any(sapply(rscignore, function(pattern) startsWith(f, pattern)))
-})]
+# Folders under data/ that only the scripts read.
+script_data <- paste0("data/", c("osm_inputs", "land_surface_cache", "elevation_cache", "terra_temp",
+                                 "worldpop_fresh", "manual_data", "checks"), "/")
+exclude <- all_files[!wanted | Reduce(`|`, lapply(script_data, startsWith, x = all_files))]
 
 # Friction: the app only reads the per-district files of each boundary set,
 # data/friction/<set>/district_standardized/*.tif. Everything else under

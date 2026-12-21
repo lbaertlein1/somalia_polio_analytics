@@ -11,7 +11,7 @@ Add, edit, or delete users. Each user has a username, display name, role (**user
 
 ## Campaigns
 
-Create new campaigns (name + optional description) and toggle each one **Active**/**Inactive** from the campaign table. **Manage districts** is where each campaign's districts and their scope are configured — see below.
+Create new campaigns (name + optional description) and toggle each one **Active**/**Inactive** from the campaign table. **Edit** changes a campaign's name, start date and description. **Manage districts** is where each campaign's districts and their scope are configured — see below.
 
 ### Manage districts
 

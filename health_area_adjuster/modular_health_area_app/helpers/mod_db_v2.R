@@ -182,6 +182,13 @@ db_delete_user <- function(pool, username) {
 # database without the team_areas_enabled column yet counts as on.
 .TEAM_AREAS_ON_SQL <- "COALESCE((to_jsonb(c)->>'team_areas_enabled')::boolean, TRUE)"
 
+# Is the team_areas_enabled column there? Only the owner of the campaigns table
+# can add it (scripts/create_db_v2.R). Without it every campaign has team areas.
+.has_team_areas_column <- function(pool) {
+  nrow(.db_query(pool, "SELECT 1 FROM pg_attribute WHERE attrelid = 'campaigns'::regclass
+                        AND attname = 'team_areas_enabled' AND NOT attisdropped")) > 0
+}
+
 db_get_campaigns <- function(pool, active_only = TRUE) {
   sql <- paste0("SELECT campaign_id, campaign_name, description, start_date, boundary_set, created_by, created_at, is_active, ",
                 .TEAM_AREAS_ON_SQL, " AS team_areas_enabled
@@ -204,12 +211,14 @@ db_create_campaign <- function(pool, campaign_name, description, created_by, sta
     if (length(start_date) != 1 || is.na(start_date)) stop('start_date is required')
     cur_set <- .db_query(pool, "SELECT set_label FROM boundary_sets WHERE is_current")
     if (nrow(cur_set) == 0) stop('no boundary set is marked current')
-    row <- .db_query(pool, "
-      INSERT INTO campaigns (campaign_name, description, created_by, start_date, team_areas_enabled, boundary_set)
-      VALUES (?n, ?d, ?u, ?s, ?t, (SELECT set_label FROM boundary_sets WHERE is_current))
+    vals <- list(n = campaign_name, d = description %||% NA_character_, u = created_by, s = format(start_date))
+    has_col <- .has_team_areas_column(pool)
+    if (has_col) vals$t <- isTRUE(team_areas_enabled)
+    row <- .db_query(pool, sprintf("
+      INSERT INTO campaigns (campaign_name, description, created_by, start_date, boundary_set%s)
+      VALUES (?n, ?d, ?u, ?s, (SELECT set_label FROM boundary_sets WHERE is_current)%s)
       RETURNING campaign_id
-    ", list(n = campaign_name, d = description %||% NA_character_, u = created_by,
-            s = format(start_date), t = isTRUE(team_areas_enabled)))
+    ", if (has_col) ', team_areas_enabled' else '', if (has_col) ', ?t' else ''), vals)
     as.integer(row$campaign_id[1])
   }, error = function(e) { cat('[db] create_campaign error:', e$message, '\n'); NULL })
 }
@@ -229,6 +238,7 @@ db_campaign_has_team_areas <- function(pool, campaign_id) {
 #' as drafts) any team map not drawn on the current health-area version.
 #' Returns how many were unpublished.
 db_set_campaign_team_areas <- function(pool, campaign_id, enabled) {
+  if (!.has_team_areas_column(pool)) stop('the database is not set up for this setting yet.')
   conn <- pool::poolCheckout(pool)
   on.exit(pool::poolReturn(conn))
   cid <- as.integer(campaign_id)
@@ -249,6 +259,20 @@ db_set_campaign_team_areas <- function(pool, campaign_id, enabled) {
     tryCatch(DBI::dbRollback(conn), error = function(e2) NULL)
     stop(e)
   })
+}
+
+#' Change a campaign's name, start date and description. The start date may
+#' only be left blank if it already was (the practice campaign has none). The
+#' district boundary set can't be changed: maps are drawn on it.
+db_update_campaign <- function(pool, campaign_id, campaign_name, start_date, description = '') {
+  nm <- trimws(campaign_name %||% ''); if (!nzchar(nm)) stop('Campaign name is required.')
+  sd <- if (length(start_date) == 1 && !is.na(start_date)) format(as.Date(start_date)) else NA_character_
+  n <- .db_execute(pool, "
+    UPDATE campaigns SET campaign_name = ?n, description = ?d, start_date = CAST(?s AS date)
+    WHERE campaign_id = ?c AND (CAST(?s AS date) IS NOT NULL OR start_date IS NULL)",
+    list(n = nm, d = trimws(description %||% ''), s = sd, c = as.integer(campaign_id)))
+  if (!isTRUE(n == 1)) stop('Start date is required.')
+  invisible(TRUE)
 }
 
 db_set_campaign_active <- function(pool, campaign_id, is_active) {

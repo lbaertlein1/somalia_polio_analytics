@@ -11,7 +11,7 @@ check_paint_replay <- function(h) { ctx <- make_app_js(); canvas <- canvas_of(h)
 # Refine again on an already refined map (where the overlaps came from): it
 # must not make overlaps or gaps worse, with no edits made by the user.
 check_refine_again <- function(h, label = h$district_name) { ctx <- make_app_js(); canvas <- canvas_of(h); g <- ha_grid(canvas, h$paint_grid_spec)
-  b <- measure(read_shape(h$outline), canvas); a <- measure(replay_continue(ctx, h$outline, cell_deg(g)), canvas)
+  b <- measure(read_shape(h$outline), canvas); a <- measure(replay_continue(ctx, h$outline, cell_deg(g), canvas), canvas)
   rbind(result('Refine again - adds no overlap', label, a$overlap <= b$overlap + TOL_M2, sprintf('%.0f -> %.0f m2', b$overlap, a$overlap), 2L),
         result('Refine again - adds no gap', label, a$gap <= b$gap + a$edge_tol, sprintf('%.0f -> %.0f m2', b$gap, a$gap), 2L),
         result('Refine again - splits no area', label, a$split_areas <= b$split_areas, sprintf('%d -> %d', b$split_areas, a$split_areas), 2L)) }

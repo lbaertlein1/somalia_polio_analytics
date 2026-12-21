@@ -6,6 +6,7 @@ invisible(sf::sf_use_s2(FALSE))
 quiet <- function(e) suppressWarnings(suppressMessages(e))
 quiet({
   source('helpers/app_helpers.R'); source('helpers/variable_grid.R')
+  source('helpers/boundary_engine.R')
   source('tabs/health_area/health_area_helpers.R')
   source('tabs/health_area/mod_initial_health_area_generation.R')
   source('tabs/team_area/team_area_helpers.R')
@@ -31,9 +32,10 @@ js_vec <- function(x) if (is.na(x)) character() else unlist(jsonlite::fromJSON(x
 read_shape <- function(x) quiet({ g <- geojsonsf::geojson_sf(x); sf::st_crs(g) <- 4326; g })
 
 # ---- The app's steps -------------------------------------------------------
-# What the app stores after Save/Submit: the browser outline plus the repair in
+# What the app stores after Save/Submit: the browser outline, cleaned
+# (clean_edited_boundary, here without streets), plus the repair in
 # .to_json_for_db (mod_db_v2.R).
-as_saved <- function(geojson) quiet(s2_repair_polygons(read_shape(geojson)))
+as_saved <- function(geojson, canvas) quiet(s2_repair_polygons(clean_boundaries(read_shape(geojson), canvas)))
 
 make_app_js <- function() {
   ctx <- make_refiner()
@@ -51,8 +53,8 @@ make_app_js <- function() {
 }
 js_json <- function(x) jsonlite::fromJSON(x, simplifyVector = FALSE)
 replay_paint <- function(ctx, grid_sf, cells, canvas) as_saved(ctx$call('refine', js_json(as_geojson_text(grid_sf)),
-  setNames(as.list(cells), as.character(grid_sf$cell_id)), js_json(as_geojson_text(canvas)), REFINE_SMOOTHNESS, REFINE_STIFFNESS, REFINE_SNAP_TOL, auto_unbox = TRUE))
-replay_continue <- function(ctx, outline_text, cell_deg) as_saved(ctx$call('continueRefine', js_json(outline_text), cell_deg, REFINE_STIFFNESS, REFINE_SNAP_TOL, auto_unbox = TRUE))
+  setNames(as.list(cells), as.character(grid_sf$cell_id)), js_json(as_geojson_text(canvas)), REFINE_SMOOTHNESS, REFINE_STIFFNESS, REFINE_SNAP_TOL, auto_unbox = TRUE), canvas)
+replay_continue <- function(ctx, outline_text, cell_deg, canvas) as_saved(ctx$call('continueRefine', js_json(outline_text), cell_deg, REFINE_STIFFNESS, REFINE_SNAP_TOL, auto_unbox = TRUE), canvas)
 
 # The paint grid a health-area version was painted on (same rule as the Health Areas tab)
 ha_grid <- function(canvas, spec_text) quiet({

@@ -260,7 +260,9 @@ adminTabServer <- function(id, districts_shp, username_r = reactive('admin')) {
       df <- tryCatch(db_get_campaigns(pool, active_only = FALSE), error = function(e) NULL)
       campaigns_rv(df)
       choices <- if (!is.null(df) && nrow(df) > 0) setNames(as.character(df$campaign_id), df$campaign_name) else character(0)
-      updateSelectInput(session, 'progress_campaign', choices = choices)
+      cur <- isolate(input$progress_campaign) %||% ''   # keep the campaign being viewed
+      if (!cur %in% choices) cur <- unname(choices[1])
+      updateSelectInput(session, 'progress_campaign', choices = choices, selected = cur)
     }
     refresh_campaigns()
 
@@ -277,10 +279,14 @@ adminTabServer <- function(id, districts_shp, username_r = reactive('admin')) {
                 ns_str, df$campaign_id[i])
         team_btn <- sprintf('<button class="btn btn-default btn-xs" onclick="Shiny.setInputValue(\'%stoggle_team_areas_row\', %d, {priority:\'event\'})">Turn team areas %s</button>',
                 ns_str, df$campaign_id[i], if (isTRUE(df$team_areas_enabled[i])) 'off' else 'on')
-        paste(toggle_btn, manage_btn, team_btn)
+        edit_btn <- sprintf('<button class="btn btn-default btn-xs" onclick="Shiny.setInputValue(\'%sedit_campaign_row\', %d, {priority:\'event\'})">Edit</button>',
+                ns_str, df$campaign_id[i])
+        paste(edit_btn, toggle_btn, manage_btn, team_btn)
       }, character(1))
       display <- data.frame(
-        Campaign = df$campaign_name, Description = df$description %||% '',
+        Campaign = htmltools::htmlEscape(df$campaign_name),
+        `Start date` = ifelse(is.na(df$start_date), '\u2013', format(df$start_date, '%d %b %Y')),
+        Description = htmltools::htmlEscape(ifelse(is.na(df$description), '', df$description)),
         `Created by` = df$created_by, Created = format(df$created_at, '%d %b %Y'),
         Active = ifelse(df$is_active, 'Yes', 'No'),
         `Team areas` = ifelse(df$team_areas_enabled, 'On', 'Off'), Action = df$Action,
@@ -575,6 +581,32 @@ adminTabServer <- function(id, districts_shp, username_r = reactive('admin')) {
       # db_create_campaign() swallows its own errors and returns NULL
       if (is.null(res)) { showNotification('Failed to create campaign -- see R console for details.', type = 'error', duration = 6); return() }
       removeModal(); refresh_campaigns(); showNotification('Campaign created.', type = 'message', duration = 3)
+      if (!isTRUE(input$new_campaign_teams) && db_campaign_has_team_areas(pool, res))
+        showNotification('Team areas are on for this campaign: the database is not set up to turn them off yet.', type = 'warning', duration = 10)
+    }, ignoreInit = TRUE)
+
+    # ── Edit a campaign's name, start date and description ────────────────────
+    edit_campaign_id <- reactiveVal(NULL)
+    observeEvent(input$edit_campaign_row, {
+      df <- campaigns_rv(); row <- df[df$campaign_id == input$edit_campaign_row, , drop = FALSE]
+      req(nrow(row) == 1)
+      edit_campaign_id(row$campaign_id[1]); sd <- row$start_date[1]
+      showModal(modalDialog(
+        title = 'Edit campaign', easyClose = FALSE,
+        textInput(session$ns('edit_campaign_name'), 'Campaign name', value = row$campaign_name[1]),
+        dateInput(session$ns('edit_campaign_start'), 'Start date', value = if (is.na(sd)) NA else sd),
+        textAreaInput(session$ns('edit_campaign_desc'), 'Description (optional)', rows = 3,
+                      value = if (is.na(row$description[1])) '' else row$description[1]),
+        footer = tagList(modalButton('Cancel'), actionButton(session$ns('confirm_edit_campaign'), 'Save', class = 'btn btn-primary'))
+      ))
+    }, ignoreInit = TRUE)
+
+    observeEvent(input$confirm_edit_campaign, {
+      cid <- edit_campaign_id(); req(!is.null(cid))
+      ok <- tryCatch(db_update_campaign(pool, cid, input$edit_campaign_name, input$edit_campaign_start, input$edit_campaign_desc),
+                     error = function(e) { showNotification(conditionMessage(e), type = 'error', duration = 6); FALSE })
+      if (!isTRUE(ok)) return()
+      removeModal(); refresh_campaigns(); showNotification('Campaign saved.', type = 'message', duration = 3)
     }, ignoreInit = TRUE)
 
     observeEvent(input$toggle_campaign_row, {
