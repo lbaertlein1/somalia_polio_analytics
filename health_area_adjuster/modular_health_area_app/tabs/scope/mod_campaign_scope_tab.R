@@ -12,9 +12,8 @@
 # Same paint-then-refine-with-vertex engine as Health
 # Areas and Team Areas -- same paint-app.js canvas (via healthAreaMapServer,
 # a thin generic wrapper, reused directly under this tab's own module id),
-# same pending_action state machine for save/submit finalizing through a
-# grid -> vertex conversion, same Refine Boundaries / smoothness / stiffness
-# / snap-tolerance / cleanup mechanics as mod_team_area_tab.R -- this file
+# same Save / Submit / Refine Boundaries / draft handling (boundary_editor(),
+# helpers/boundary_editor.R) as the other two tabs -- this file
 # mirrors that one's structure closely, not mod_health_area_tab.R's, since
 # team areas are the simpler paint+refine case without facility-seeded BFS
 # generation, wave-reveal animation, or a team-targets modal, none of which
@@ -88,7 +87,9 @@ campaignScopeTabServer <- function(
     restore_r        = reactive(NULL),
     # 'full' or 'partial' (server.R's active_mapping_scope) -- only
     # decides the starting canvas, see the header comment.
-    mapping_scope_r  = reactive('partial')
+    mapping_scope_r  = reactive('partial'),
+    # list(kind, version_id, username) the drafts are stored under; NULL = none
+    draft_key_r      = reactive(NULL)
 ) {
   moduleServer(id, function(input, output, session) {
 
@@ -169,7 +170,6 @@ campaignScopeTabServer <- function(
       neighbors_list = NULL, edge_list = NULL,
       pop_overlay_sf = NULL, pop_table = NULL,
       smoothed_scope_sf = NULL,
-      vertex_mode_silently_entered = FALSE,
       extent_missing_at_build = FALSE,
       default_scope_value = OUT_SCOPE_NAME,
       # In-Scope Field U5 from the submit modal (.show_scope_population_
@@ -177,7 +177,6 @@ campaignScopeTabServer <- function(
       scope_target_pop = NA_real_
     )
 
-    pending_action <- reactiveVal(NULL)
     in_vertex_mode <- reactiveVal(FALSE)
 
     send_paint_message <- function(type, payload = list()) {
@@ -317,6 +316,7 @@ campaignScopeTabServer <- function(
       }, character(1))
       rv$saved_scope_sf    <- snap$scope_saved_dfa_sf
       rv$smoothed_scope_sf <- snap$scope_saved_dfa_sf   # scope has no separate smoothed/presentation geometry
+      editor$opened()
       rv$scope_target_pop  <- .unwrap_num(snap$scope_target_pop)
       showNotification('Campaign scope draft restored.', type = 'message', duration = 2)
       invisible(NULL)
@@ -410,6 +410,7 @@ campaignScopeTabServer <- function(
       rv$current_assignments                    <- default_assignments
       rv$saved_scope_sf                            <- NULL
       rv$smoothed_scope_sf                            <- NULL
+      editor$opened()
       rv$default_scope_value <- default_value
       rv$scope_target_pop    <- NA_real_
       # Tracks whether THIS build had no extent to work with, purely for
@@ -491,12 +492,7 @@ campaignScopeTabServer <- function(
       scene_ever_sent(TRUE)
       scene_load_confirmed(FALSE)
 
-      rv$exit_after_refine_save <- FALSE   # a new scene drops any pending Back to Painting
-      send_paint_message("paint_exit_vertex_mode")
-      if (isTRUE(in_vertex_mode())) {
-        in_vertex_mode(FALSE)
-        controls$set_vertex_mode_ui(FALSE)
-      }
+      outline_current <- editor$scene_start()
 
       init_named <- setNames(as.list(rv$current_assignments), as.character(rv$grid_sf$cell_id))
       saved_sf <- rv$saved_scope_sf
@@ -545,7 +541,9 @@ campaignScopeTabServer <- function(
         settlementExtentsGeojson = settlement_extents_geojson,
         landmarkPoints       = landmark_pts,
         idpPoints            = idp_pts,
-        savedGeojson         = as_geojson_text(saved_sf)
+        savedGeojson         = as_geojson_text(saved_sf),
+        savedRefined         = outline_current,
+        savedOlder           = !outline_current && !is.null(rv$saved_scope_sf)
       ))
     }
 
@@ -562,6 +560,7 @@ campaignScopeTabServer <- function(
       if (tab_active()) send_paint_message('hide_loading')
       scene_load_confirmed(TRUE)
       if (tab_active() && !is.null(rv$grid_sf) && !isTRUE(scene_ever_sent())) send_current_scene()
+      else if (tab_active()) editor$scene_loaded()
     }, ignoreInit = TRUE)
 
     # Catch-up for settlement_extents_r()/idp_sf_r() arriving AFTER the
@@ -619,39 +618,16 @@ campaignScopeTabServer <- function(
                          list(show = controls$show_pop_raster(), geojson = geojson))
     }, ignoreInit = TRUE)
 
-    observeEvent(controls$paint_undo_click(), {
-      req(tab_active(), !isTRUE(in_vertex_mode())); send_paint_message('paint_undo')
-      pending_action('refresh'); send_paint_message('paint_request_assignments')
-    }, ignoreInit = TRUE)
-
     observeEvent(active_scope_rv(), {
       req(tab_active(), !is.null(rv$current_assignments))
       send_paint_message('paint_set_colors', list(colors = as.list(current_fill_colors()), activeDfa = active_scope_rv()))
-      pending_action('capture'); send_paint_message('paint_request_assignments')
-    }, ignoreInit = TRUE)
-
-    observeEvent(controls$reset_click(), {
-      req(tab_active(), !isTRUE(in_vertex_mode()), !is.null(rv$initial_assignments))
-      rv$current_assignments <- rv$initial_assignments
-      rv$saved_scope_sf       <- NULL
-      send_paint_message('paint_reset')
-      send_paint_message('paint_set_colors', list(colors = as.list(current_fill_colors()), activeDfa = active_scope_rv()))
-      recompute_population_table(rv$initial_assignments)
-    }, ignoreInit = TRUE)
-
-    observeEvent(controls$save_click(), {
-      req(tab_active(), !isTRUE(in_vertex_mode())); pending_action('save'); send_paint_message('paint_request_assignments')
+      editor$refresh()
     }, ignoreInit = TRUE)
 
     # Submit asks for the In-Scope Field U5 first -- same
     # practice as the Health Area and Team Area steps' own target modals,
     # but before the write rather than after, since the value is part of
     # what gets submitted.
-    observeEvent(controls$submit_click(), {
-      req(tab_active())
-      .show_scope_population_modal()
-    }, ignoreInit = TRUE)
-
     .show_scope_population_modal <- function() {
       wp <- if (is.null(rv$pop_table)) NA_real_
             else rv$pop_table$est_u5_pop[rv$pop_table$area_name == IN_SCOPE_NAME][1]
@@ -684,106 +660,33 @@ campaignScopeTabServer <- function(
       }
       rv$scope_target_pop <- v
       removeModal()
-      pending_action('submit'); send_paint_message('paint_request_assignments')
+      editor$submit()
     }, ignoreInit = TRUE)
 
-    # ── Refine boundaries (vertex editing) ─────────────────────────────────
-    observeEvent(controls$refine_boundaries_click(), {
-      req(tab_active())
-      if (isTRUE(in_vertex_mode())) {
-        # Back to Painting saves the refinements first (same as Save
-        # Refinements), then leaves vertex mode once the saved boundary
-        # comes back -- see exit_after_refine_save in the vertex_geojson
-        # observer. Leaving straight away cut the save off mid-way.
-        # Clicked again while that save is still pending (e.g. the browser
-        # never answered): leave vertex mode now rather than stay stuck.
-        if (isTRUE(rv$exit_after_refine_save)) {
-          rv$exit_after_refine_save <- FALSE
-          send_paint_message("paint_exit_vertex_mode")
-          in_vertex_mode(FALSE)
-          controls$set_vertex_mode_ui(FALSE)
-          return()
-        }
-        rv$exit_after_refine_save <- TRUE
-        pending_action("manual_refine_save")
-        send_paint_message("paint_save_vertex_edits")
-        send_paint_message("paint_request_vertex_geojson")
-        return()
-      } else {
-        req(!is.null(rv$grid_sf))
-        if (!isTRUE(scene_load_confirmed())) {
-          showNotification('Boundaries are still loading -- try Refine Boundaries again in a moment.',
-                           type = 'warning', duration = 4)
-          return()
-        }
-        send_paint_message("paint_enter_vertex_mode", list(
-          smoothness = controls$vertex_smoothness(),
-          stiffness  = controls$vertex_stiffness(),
-          snapTolerance = controls$vertex_snap_tolerance()
-        ))
-        in_vertex_mode(TRUE)
-      }
-      controls$set_vertex_mode_ui(in_vertex_mode())
-    }, ignoreInit = TRUE)
-
-    observeEvent(controls$vertex_smoothness(), {
-      req(isTRUE(in_vertex_mode()))
-      send_paint_message("paint_set_vertex_smoothness", list(value = controls$vertex_smoothness()))
-    }, ignoreInit = TRUE)
-
-    observeEvent(controls$vertex_stiffness(), {
-      req(isTRUE(in_vertex_mode()))
-      send_paint_message("paint_set_vertex_stiffness", list(value = controls$vertex_stiffness()))
-    }, ignoreInit = TRUE)
-
-    observeEvent(controls$vertex_snap_tolerance(), {
-      req(isTRUE(in_vertex_mode()))
-      send_paint_message("paint_set_vertex_snap_tolerance", list(value = controls$vertex_snap_tolerance()))
-    }, ignoreInit = TRUE)
-
-    observeEvent(controls$save_refinements_click(), {
-      req(isTRUE(in_vertex_mode()))
-      pending_action("manual_refine_save")
-      send_paint_message("paint_save_vertex_edits")
-      send_paint_message("paint_request_vertex_geojson")
-    }, ignoreInit = TRUE)
-
-    observeEvent(controls$refine_undo_click(), {
-      req(isTRUE(in_vertex_mode()))
-      send_paint_message("paint_vertex_undo")
-    }, ignoreInit = TRUE)
-
-    observeEvent(controls$refine_reset_click(), {
-      req(isTRUE(in_vertex_mode()))
-      send_paint_message("paint_reset_vertex_edits")
-    }, ignoreInit = TRUE)
-
-    observeEvent(controls$cleanup_boundaries_click(), {
-      req(isTRUE(in_vertex_mode()))
-      send_paint_message("paint_run_cleanup")
-    }, ignoreInit = TRUE)
-
-    observeEvent(map_mod$cleanup_result(), {
-      r <- map_mod$cleanup_result()
-      req(!is.null(r))
-      parts <- c(
-        if (isTRUE(r$totalPinched > 0)) sprintf('%d thin peninsula(s) pinched off', r$totalPinched),
-        if (isTRUE(r$totalAbsorbed > 0)) sprintf('%d small area(s)/island(s) absorbed into a neighbor', r$totalAbsorbed),
-        if (isTRUE(r$totalGaps > 0)) sprintf('%d gap/sliver point(s) closed', r$totalGaps),
-        if (isTRUE(r$overlapResolved > 0)) sprintf('%d overlap(s) resolved', r$overlapResolved)
-      )
-      if (length(parts) == 0 && !isTRUE(r$overlapRolledBack)) {
-        showNotification('Clean up: no holes, slivers, overlaps, or thin peninsulas found.', type = 'message', duration = 3)
-      } else if (length(parts) > 0) {
-        showNotification(paste0('Clean up: ', paste(parts, collapse = ', '), '.'), type = 'message', duration = 4)
-      }
-      if (isTRUE(r$overlapRolledBack)) {
-        showNotification(
-          sprintf('Clean up: %d overlap(s) detected but not automatically repaired -- the attempt didn\'t fully resolve them, so it was rolled back. Manual adjustment may be needed.', r$overlapRemaining %||% 0),
-          type = 'warning', duration = 8
-        )
-      }
-    }, ignoreInit = TRUE)
+    # ── Editing: Save, Submit, Undo, Reset, Refine, drafts ───────────────────
+    editor <- boundary_editor(
+      session, controls, map_mod, rv, in_vertex_mode, send_paint_message,
+      active      = function() tab_active(),
+      scene_ready = function() scene_load_confirmed(),
+      fields      = c(saved = 'saved_scope_sf', refined = 'smoothed_scope_sf'),
+      canvas      = function() rv$canvas_sf,
+      area_names  = function() .scope_dfa_names,
+      recompute   = function(cells) recompute_population_table(cells),
+      final_name  = 'Campaign scope',
+      on_reset    = function() send_paint_message('paint_set_colors', list(colors = as.list(current_fill_colors()), activeDfa = active_scope_rv())),
+      before_submit = function() .show_scope_population_modal(),
+      # Nothing painted: the district or campaign extent itself, not a tracing of it
+      untouched   = function(cells) if (all(unname(cells) == unname(rv$initial_assignments)))
+        .build_exact_untouched_scope(rv$district_sf, rv$canvas_sf, rv$default_scope_value),
+      on_final    = function(act, outline, before) {
+        if (act == 'save' || is.null(submit_stage_fn)) return(TRUE)
+        payload <- .scope_submit_payload(outline)
+        if (isFALSE(submit_stage_fn('scope', payload))) return(FALSE)
+        .after_scope_submit(payload); TRUE
+      },
+      resend      = function() send_current_scene(),
+      draft_key   = function() draft_key_r()
+    )
 
     submitted_counter <- reactiveVal(0L)
     # The live source of truth for "what scope was just submitted THIS
@@ -826,196 +729,6 @@ campaignScopeTabServer <- function(
       submitted_scope_sf(payload$scope_saved_dfa_sf)
       submitted_counter(submitted_counter() + 1L)
     }
-
-    # Same three-reason pending_action dispatch as mod_team_area_tab.R's
-    # identical wiring:
-    #   "manual_refine_save" -- user explicitly clicked Save Refinements.
-    #   "finalize_save"      -- Save was clicked; always runs the current
-    #                           boundary through vertex conversion as part
-    #                           of finishing, whether or not Refine
-    #                           Boundaries was ever opened.
-    #   "finalize_submit"    -- same, then writes it via submit_stage_fn.
-    observeEvent(map_mod$vertex_geojson(), {
-      payload <- map_mod$vertex_geojson()
-      # Back to Painting: leave vertex mode once this response has been
-      # handled -- on.exit, so it also happens when the save fails or the
-      # boundary comes back empty, rather than leaving the button stuck.
-      if (isTRUE(rv$exit_after_refine_save)) {
-        rv$exit_after_refine_save <- FALSE
-        on.exit({
-          send_paint_message("paint_exit_vertex_mode")
-          in_vertex_mode(FALSE)
-          controls$set_vertex_mode_ui(FALSE)
-        }, add = TRUE)
-      }
-      # No boundary in the reply (the browser couldn't build one): say so and
-      # drop the pending save/submit rather than leave it waiting.
-      if (is.null(payload$geojson)) {
-        if (!is.null(payload$error))
-          showNotification(paste("Could not read the refined boundary:", payload$error), type = "error", duration = 8)
-        pending_action(NULL)
-        return()
-      }
-      act <- pending_action()
-
-      parsed <- tryCatch(geojsonsf::geojson_sf(payload$geojson), error = function(e) e)
-      if (inherits(parsed, "error")) {
-        showNotification(paste("Could not read boundary:", parsed$message), type = "error", duration = 8)
-        pending_action(NULL)
-        return()
-      }
-      # A syntactically valid but EMPTY FeatureCollection (0 rows) parses
-      # without error, but geojsonsf::sf_geojson() on an empty sf object
-      # can return a length-0 result instead of a valid (empty) GeoJSON
-      # string -- which then crashes jsonlite::toJSON() inside
-      # send_paint_message() with "values must be length 1, but FUN(...)
-      # result is length 0" (confirmed from an actual production crash,
-      # not hypothetical). Catching it here, before it ever reaches
-      # as_geojson_text()/send_paint_message(), turns a hard crash into a
-      # clear notification and an abandoned save instead.
-      if (is.null(parsed) || nrow(parsed) == 0) {
-        showNotification("The edited boundary came back empty -- nothing was saved. Try refining the boundary again.", type = "error", duration = 8)
-        pending_action(NULL)
-        return()
-      }
-      sf::st_crs(parsed) <- 4326
-
-      if (identical(act, "manual_refine_save")) {
-        rv$saved_scope_sf    <- parsed
-        rv$smoothed_scope_sf <- parsed
-        send_paint_message('paint_show_saved', list(geojson = as_geojson_text(parsed)))
-        showNotification("Boundary refinements saved.", type = "message", duration = 2)
-        pending_action(NULL)
-        return()
-      }
-
-      if (identical(act, "finalize_save") || identical(act, "finalize_submit")) {
-        rv$smoothed_scope_sf <- parsed
-
-        if (isTRUE(rv$vertex_mode_silently_entered)) {
-          send_paint_message("paint_exit_vertex_mode")
-          rv$vertex_mode_silently_entered <- FALSE
-        }
-
-        .update_current_scope(rv$current_assignments, saved_sf_override = parsed)
-        recompute_population_table(rv$current_assignments)
-
-        if (identical(act, "finalize_save")) {
-          showNotification('Campaign scope saved.', type = 'message', duration = 2)
-          pending_action(NULL)
-          return()
-        }
-
-        if (!is.null(rv$saved_scope_sf) && !is.null(submit_stage_fn)) {
-          payload <- .scope_submit_payload(rv$saved_scope_sf)
-          ok <- submit_stage_fn('scope', payload)
-          # Only treated as submitted if the save worked.
-          if (!isFALSE(ok)) .after_scope_submit(payload)
-        }
-        pending_action(NULL)
-        return()
-      }
-    }, ignoreInit = TRUE)
-
-    .update_current_scope <- function(ordered_assignments, saved_sf_override = NULL) {
-      saved <- if (!is.null(saved_sf_override)) {
-        saved_sf_override
-      } else {
-        tryCatch(
-          build_saved_dfa_sf(grid_sf = rv$grid_sf, assignments = ordered_assignments, district_sf = rv$canvas_sf),
-          error = function(e) NULL
-        )
-      }
-      # Second layer of the same guard the vertex_geojson() observer
-      # above already has for its own path into this function -- this
-      # one covers the OTHER caller (the assignments() observer, via
-      # build_saved_dfa_sf()), which could in principle also produce an
-      # empty result. Without this, an empty `saved` would reach
-      # send_paint_message()'s as_geojson_text() call below and crash
-      # jsonlite::toJSON() the same way (confirmed real failure mode,
-      # not hypothetical, for the other call path).
-      if (is.null(saved) || nrow(saved) == 0) return(invisible(NULL))
-      rv$saved_scope_sf <- saved
-      send_paint_message('paint_show_saved', list(geojson = as_geojson_text(saved)))
-      invisible(saved)
-    }
-
-    observeEvent(map_mod$assignments(), {
-      payload <- map_mod$assignments()
-      req(!is.null(payload$assignments), !is.null(rv$grid_sf), !is.null(rv$district_sf))
-
-      js_assignments <- payload$assignments
-      ordered <- vapply(as.character(rv$grid_sf$cell_id), function(id) {
-        val <- js_assignments[[id]]
-        if (is.null(val) || !nzchar(val)) rv$initial_assignments[as.integer(id)] else as.character(val)
-      }, character(1))
-
-      known <- ordered[!is.na(ordered) & nzchar(ordered)]
-      if (length(setdiff(unique(known), .scope_dfa_names)) > 0) { pending_action(NULL); return() }
-
-      rv$current_assignments <- ordered
-      act <- pending_action()
-
-      if (identical(act, 'capture') || identical(act, 'refresh')) {
-        recompute_population_table(ordered)
-        pending_action(NULL); return()
-      }
-
-      # Save and Submit both always finish by running the current scope
-      # boundary through grid -> vertex conversion before anything is
-      # cached or written to the DB -- see the vertex_geojson observer
-      # above for where finalize_save/finalize_submit actually complete.
-      if (identical(act, 'save') || identical(act, 'submit')) {
-        # EXCEPT when nothing has actually been painted differently from
-        # the original default -- in that specific case, use the EXACT
-        # canvas polygon directly (canvas_sf itself, tagged with
-        # whatever every cell defaulted to -- In Scope with a real
-        # extent, Out of Scope without one) instead of ever routing it
-        # through the grid at all. The moment the user paints even one
-        # cell differently, grid-based editing is unavoidable and the
-        # normal vertex-conversion path below applies exactly as it did
-        # before this.
-        if (identical(ordered, rv$initial_assignments)) {
-          default_dfa_name <- rv$default_scope_value
-          exact_sf <- .build_exact_untouched_scope(rv$district_sf, rv$canvas_sf, default_dfa_name)
-          if (!is.null(exact_sf)) {
-            rv$saved_scope_sf    <- exact_sf
-            rv$smoothed_scope_sf <- exact_sf
-            send_paint_message('paint_show_saved', list(geojson = as_geojson_text(exact_sf)))
-            recompute_population_table(rv$current_assignments)
-            if (identical(act, 'save')) {
-              showNotification('Campaign scope saved.', type = 'message', duration = 2)
-            } else if (!is.null(submit_stage_fn)) {
-              payload <- .scope_submit_payload(exact_sf)
-              ok <- submit_stage_fn('scope', payload)
-              # Only treated as submitted if the save worked.
-              if (!isFALSE(ok)) .after_scope_submit(payload)
-            }
-            pending_action(NULL)
-            return()
-          }
-          # Falls through to the normal grid/vertex path below if
-          # building the exact polygon failed for any reason -- an
-          # untouched scope still needs to save as SOMETHING rather
-          # than silently do nothing.
-        }
-
-        pending_action(if (identical(act, 'save')) 'finalize_save' else 'finalize_submit')
-        if (!isTRUE(in_vertex_mode())) {
-          rv$vertex_mode_silently_entered <- TRUE
-          send_paint_message("paint_enter_vertex_mode", list(
-            smoothness = isolate(controls$vertex_smoothness()) %||% 2,
-            stiffness  = isolate(controls$vertex_stiffness()) %||% 6,
-            snapTolerance = isolate(controls$vertex_snap_tolerance()) %||% 20
-          ))
-        }
-        send_paint_message("paint_save_vertex_edits")
-        send_paint_message("paint_request_vertex_geojson")
-        return()
-      }
-
-      pending_action(NULL)
-    }, ignoreInit = TRUE)
 
     list(
       has_scene = reactive(!is.null(rv$grid_sf)),

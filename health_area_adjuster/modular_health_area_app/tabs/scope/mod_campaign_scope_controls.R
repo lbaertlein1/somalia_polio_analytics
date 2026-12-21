@@ -3,7 +3,7 @@
 #
 # Structurally identical to healthAreaControlsUI/Server (mod_health_area_
 # controls.R) -- same brush slider, same Step 1/Step 2 (paint/refine)
-# layout, same smoothness/stiffness/snap-tolerance sliders, same button
+# layout, same smoothness/stiffness sliders, same button
 # wiring -- just with scope-appropriate labels instead of health-area ones
 # ("Submit Health Areas" would be actively misleading here) and without
 # the health-area-specific "about_text_ui" (team-count/population-target
@@ -171,11 +171,9 @@ campaignScopeControlsServer <- function(id) {
     })
 
     vertex_smoothness_val     <- reactiveVal(2)
-    vertex_stiffness_val      <- reactiveVal(6)
-    vertex_snap_tolerance_val <- reactiveVal(20)
+    vertex_stiffness_val      <- reactiveVal(17)
     observeEvent(input$vertex_smoothness_ui, vertex_smoothness_val(input$vertex_smoothness_ui), ignoreInit = TRUE)
     observeEvent(input$vertex_stiffness_ui,  vertex_stiffness_val(input$vertex_stiffness_ui),  ignoreInit = TRUE)
-    observeEvent(input$vertex_snap_tolerance_ui, vertex_snap_tolerance_val(input$vertex_snap_tolerance_ui), ignoreInit = TRUE)
 
     output$refine_step_ui <- renderUI({
       req(vertex_mode_active())
@@ -190,10 +188,6 @@ campaignScopeControlsServer <- function(id) {
         sliderInput(ns('vertex_stiffness_ui'), NULL, min = 1, max = 20,
                     value = isolate(vertex_stiffness_val()),
                     step = 1, width = '100%', ticks = FALSE),
-        div(style = 'font-size:11px;color:#475569;', 'Snap tolerance'),
-        sliderInput(ns('vertex_snap_tolerance_ui'), NULL, min = 5, max = 50,
-                    value = isolate(vertex_snap_tolerance_val()),
-                    step = 5, width = '100%', ticks = FALSE, post = '%'),
         div(
           style = 'display:flex;gap:6px;margin-top:8px;',
           actionButton(ns('refine_undo_btn'), 'Undo',
@@ -222,8 +216,7 @@ campaignScopeControlsServer <- function(id) {
       updateCheckboxInput(session, 'boundary_only', value = boundary_only_default)
       vertex_mode_active(FALSE)
       vertex_smoothness_val(2)
-      vertex_stiffness_val(6)
-      vertex_snap_tolerance_val(20)
+      vertex_stiffness_val(17)
     }
 
     list(
@@ -245,9 +238,8 @@ campaignScopeControlsServer <- function(id) {
       refine_reset_click                       = reactive(input$refine_reset_btn),
       cleanup_boundaries_click                   = reactive(input$cleanup_boundaries_btn),
       set_vertex_mode_ui                           = set_vertex_mode_ui,
-      vertex_smoothness                              = reactive(input$vertex_smoothness_ui),
-      vertex_stiffness                                 = reactive(input$vertex_stiffness_ui),
-      vertex_snap_tolerance                              = reactive(input$vertex_snap_tolerance_ui),
+      vertex_smoothness                              = vertex_smoothness_val,
+      vertex_stiffness                                 = vertex_stiffness_val,
       reset_controls                                       = reset_controls
     )
   })

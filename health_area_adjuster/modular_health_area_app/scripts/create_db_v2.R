@@ -207,6 +207,9 @@ statements <- list(
   # required to have one by db_create_campaign(). Nullable only so a
   # practice campaign can be left without one.
   "ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS start_date DATE",
+  # Whether the campaign maps team areas. Existing campaigns stay on; new
+  # ones are off unless ticked in the New campaign dialog (db_create_campaign()).
+  "ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS team_areas_enabled BOOLEAN NOT NULL DEFAULT TRUE",
 
   # ── Mapping versions — the core rework ──────────────────────────────────────
   "CREATE TABLE IF NOT EXISTS mapping_versions (
@@ -464,6 +467,17 @@ statements <- list(
   # campaign_id is nullable (NULL = global default), so it can't be part of a
   # PRIMARY KEY (PK columns are implicitly NOT NULL). Uniqueness is enforced
   # with two partial indexes instead — one for global rows, one per-campaign.
+  # Team tracks of earlier campaigns, for "Where teams went" drawing. Filled by
+  # scripts/store_campaign_tracks.R, which also creates it on an existing database.
+  "CREATE TABLE IF NOT EXISTS campaign_tracks (
+    campaign_id integer NOT NULL, district_name text NOT NULL, health_area_name text NOT NULL,
+    team_no integer, track_day date NOT NULL, lon double precision NOT NULL, lat double precision NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS campaign_tracks_place ON campaign_tracks (district_name, health_area_name)",
+  # Unsubmitted work on a map (helpers/boundary_editor.R)
+  "CREATE TABLE IF NOT EXISTS map_autosaves (
+    kind text NOT NULL, version_id integer NOT NULL, username text NOT NULL,
+    saved_at timestamptz NOT NULL DEFAULT NOW(), state text NOT NULL,
+    PRIMARY KEY (kind, version_id, username))",
   "CREATE TABLE IF NOT EXISTS generation_settings (
     id             SERIAL PRIMARY KEY,
     setting_key    TEXT        NOT NULL,

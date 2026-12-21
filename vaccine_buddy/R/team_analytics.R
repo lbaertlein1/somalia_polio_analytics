@@ -187,8 +187,8 @@ ta_team_homes <- function(team_names, ha_names, roles, district = NULL) {
   vapply(hit, function(i) if (length(i)) i[1] else NA_integer_, integer(1))
 }
 
-# "Team 3" -> 3 (NA for other names)
-.ta_no <- function(x) suppressWarnings(as.integer(sub('^\\s*team\\s*0*([0-9]+)\\s*$', '\\1', tolower(x))))
+# "Team 3" or "Team area 3" -> 3 (NA for other names)
+.ta_no <- function(x) suppressWarnings(as.integer(sub('^\\s*team\\s*(area\\s*)?0*([0-9]+)\\s*$', '\\2', tolower(x))))
 
 # --- Main ----------------------------------------------------------------------------
 

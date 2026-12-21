@@ -145,7 +145,6 @@ site_sf,
 neighbors_list,
 cell_friction_raw,
 barrier_crossing_list        = NULL,
-barrier_penalty              = 0,
 subdivision_crossing_list    = NULL,
 subdivision_boundary_penalty = 0,
 starter_rings                = 1,
@@ -217,7 +216,11 @@ starter_cells_list_override  = NULL
             keep <- c(keep, cand)
           }
         }
-        starters <- unique(keep)
+        # and the outer ring: only what the seed reaches without crossing
+        starters <- unique(keep); reached <- starters[1]
+        repeat { more <- unlist(lapply(reached, function(ci) setdiff(neighbors_list[[ci]], barrier_crossing_list[[ci]])))
+          more <- setdiff(intersect(more, starters), reached); if (!length(more)) break; reached <- c(reached, more) }
+        starters <- reached
       }
       as.integer(starters)
     })
@@ -256,13 +259,13 @@ starter_cells_list_override  = NULL
   }
   
   # ── Call C++ BFS ───────────────────────────────────────────────────────
-  cpp_result <- bfs_propagate_cpp(
+  grow <- function(starters, barriers) bfs_propagate_cpp(
     n_cells           = n,
     neighbors         = nbrs_indexed,
     cell_friction_raw = as.numeric(cell_friction_raw),
     seed_cells        = as.integer(seed_cells),
-    starter_cells_list = starter_cells_indexed,
-    barrier_mat       = barrier_indexed,
+    starter_cells_list = starters,
+    barrier_mat       = barriers,
     subdiv_mat        = subdiv_indexed,
     subdiv_penalty    = as.double(subdivision_boundary_penalty),
     base_step_fric    = as.double(base_step_friction),
@@ -276,9 +279,17 @@ starter_cells_list_override  = NULL
     step_scale        = if (!is.null(cell_step) && length(cell_step) == n) as.numeric(cell_step) else numeric(0)
   )
   
+  cpp_result <- grow(starter_cells_indexed, barrier_indexed)
+
   # Map 0-based area indices back to area name strings
   owner_idx  <- cpp_result$owner      # 0-based, -1 = unassigned
   best_cost  <- cpp_result$best_cost
+  # A river bank without a site of its own: filled from across the river
+  if (length(barrier_indexed) && any(owner_idx < 0L)) {
+    left <- which(owner_idx < 0L)
+    more <- grow(lapply(seq_len(n_areas) - 1L, function(a) which(owner_idx == a)), vector("list", 0))
+    best_cost[left] <- max(best_cost[-left]) + more$best_cost[left]; owner_idx <- more$owner
+  }
   
   owner <- ifelse(owner_idx >= 0L, area_names[owner_idx + 1L], NA_character_)
   
@@ -487,8 +498,7 @@ initialHealthAreaGenerationServer <- function(
     seed = 1,
     facility_seed_sf = reactive(NULL),
     facility_name_col = NULL,
-    barrier_lines_sf = reactive(NULL),
-    barrier_penalty = 1e6,
+    river = reactive(NULL),            # from river_for(): not grown across, except at a crossing
     subdivision_lines_sf = reactive(NULL),
     subdivision_boundary_penalty = 0.99,
     allow_diagonal = TRUE,
@@ -531,7 +541,11 @@ initialHealthAreaGenerationServer <- function(
     # Variable grid spec (helpers/variable_grid.R): a reactive returning the
     # spec, or NULL for the standard grid. Default NULL = standard grid, so
     # Team Areas (which never passes it) is unaffected.
-    grid_spec = reactive(NULL)
+    grid_spec = reactive(NULL),
+    # Tracks to draw from (helpers/track_drawing.R): a reactive returning a
+    # data.frame (area = the name of the seed each point belongs to, lon, lat,
+    # team_no, health_area, day), or NULL for travel and population alone.
+    tracks = reactive(NULL)
 ) {
   moduleServer(id, function(input, output, session) {
     
@@ -701,6 +715,11 @@ initialHealthAreaGenerationServer <- function(
       edge_i <- rep(seq_len(n), lengths(nb_ord)); edge_j <- as.integer(unlist(nb_ord, use.names = FALSE))
       fwd    <- edge_j > edge_i
       edge_i <- edge_i[fwd]; edge_j <- edge_j[fwd]
+      # Only pairs with a cell close to a line can cross it
+      reach <- 1.1 * max(sqrt(as.numeric(sf::st_area(sf::st_set_crs(sf::st_geometry(grid_3857), NA)))))
+      near  <- lengths(suppressMessages(sf::st_intersects(cent_3857, sf::st_buffer(sf::st_geometry(barrier_3857), reach)))) > 0
+      close <- near[edge_i] | near[edge_j]
+      edge_i <- edge_i[close]; edge_j <- edge_j[close]
       
       if (length(edge_i) == 0) {
         for (i in seq_len(n)) out[[i]] <- integer(0)
@@ -737,7 +756,7 @@ initialHealthAreaGenerationServer <- function(
     grid_sf, district_sf, neighbors_list, cell_friction_raw,
     barrier_crossing_list = NULL, n_dfa = 5, seed = 1,
     subdivision_crossing_list = NULL, subdivision_boundary_penalty = 0,
-    barrier_penalty = 0, starter_rings = 1,
+    starter_rings = 1,
     cell_pop = NULL, target_pop = NULL, base_step_friction = 0.05,
     pop_saturation_pct = 0.75, pop_saturation_weight = 0.4, pop_saturation_max = 0.4, cell_step = NULL
     ) {
@@ -745,7 +764,7 @@ initialHealthAreaGenerationServer <- function(
         grid_sf = grid_sf,
         site_sf = make_random_sites(district_sf = district_sf, n_dfa = n_dfa, seed = seed),
         neighbors_list = neighbors_list, cell_friction_raw = cell_friction_raw,
-        barrier_crossing_list = barrier_crossing_list, barrier_penalty = barrier_penalty,
+        barrier_crossing_list = barrier_crossing_list,
         subdivision_crossing_list    = subdivision_crossing_list,
         subdivision_boundary_penalty = subdivision_boundary_penalty,
         starter_rings = starter_rings,
@@ -759,19 +778,21 @@ initialHealthAreaGenerationServer <- function(
     grid_sf, district_sf, site_sf, neighbors_list, cell_friction_raw,
     barrier_crossing_list = NULL, name_col = NULL,
     subdivision_crossing_list = NULL, subdivision_boundary_penalty = 0,
-    barrier_penalty = 0, starter_rings = 1,
+    starter_rings = 1,
     cell_pop = NULL, target_pop = NULL, base_step_friction = 0.05,
-    pop_saturation_pct = 0.75, pop_saturation_weight = 0.4, pop_saturation_max = 0.4, cell_step = NULL
+    pop_saturation_pct = 0.75, pop_saturation_weight = 0.4, pop_saturation_max = 0.4, cell_step = NULL,
+    tracks = NULL
     ) {
       site_sf <- normalize_sites(site_sf = site_sf, grid_sf = grid_sf, name_col = name_col)
       site_sf <- snap_seeds_into_district(
         site_sf = site_sf, district_sf = district_sf, grid_sf = grid_sf,
         cell_friction_raw = cell_friction_raw, inward_buffer_m = 500, max_snap_friction = 0.98
       )
-      propagate_assignments(
+      grow <- function(starters = NULL) propagate_assignments(
+        starter_cells_list_override = starters,
         grid_sf = grid_sf, site_sf = site_sf, neighbors_list = neighbors_list,
         cell_friction_raw = cell_friction_raw,
-        barrier_crossing_list = barrier_crossing_list, barrier_penalty = barrier_penalty,
+        barrier_crossing_list = barrier_crossing_list,
         subdivision_crossing_list    = subdivision_crossing_list,
         subdivision_boundary_penalty = subdivision_boundary_penalty,
         starter_rings = starter_rings,
@@ -779,6 +800,14 @@ initialHealthAreaGenerationServer <- function(
         pop_saturation_pct = pop_saturation_pct, pop_saturation_weight = pop_saturation_weight,
         pop_saturation_max = pop_saturation_max, cell_step = cell_step
       )
+      base <- grow()
+      if (is.null(tracks) || nrow(tracks) == 0) return(base)
+      drawn <- tryCatch(draw_from_tracks(grid_sf, neighbors_list, tracks, area_names = as.character(base$seeds_sf$dfa_name),
+                                         seed_cells = base$seed_cell_id, base = base$assignments, grow = grow),
+                        error = function(e) { cat('[tracks] drawing failed, travel and population used:', conditionMessage(e), '\n'); NULL })
+      if (is.null(drawn)) return(base)
+      drawn$seed_cell_id <- base$seed_cell_id
+      drawn
     }
     
     scene <- reactive({
@@ -897,7 +926,7 @@ initialHealthAreaGenerationServer <- function(
       cat(sprintf("[health_area_gen] total_pop=%.0f | n_areas=%d | target_pop=%.0f\n",
                   total_pop, n_areas, target_pop_value %||% 0))
       
-      barrier_sf_value <- barrier_lines_sf()
+      barrier_sf_value <- tryCatch(river_barrier(river(), grid_sf_value), error = function(e) { cat('[river] not used:', conditionMessage(e), '\n'); NULL })
       if (!is.null(barrier_sf_value) && nrow(barrier_sf_value) > 0) {
         barrier_sf_value            <- safe_make_valid(barrier_sf_value)
         barrier_crossing_list_value <- .t("barrier crossing matrix", {
@@ -908,7 +937,7 @@ initialHealthAreaGenerationServer <- function(
         })
       } else {
         barrier_crossing_list_value <- NULL
-        cat("[timing] barrier crossing matrix        skipped (no barriers)\n")
+        cat("[timing] barrier crossing matrix        skipped (no river)\n")
       }
       
       subdiv_lines_value <- subdivision_lines_sf()
@@ -947,8 +976,8 @@ initialHealthAreaGenerationServer <- function(
             barrier_crossing_list = barrier_crossing_list_value,
             subdivision_crossing_list    = subdivision_crossing_list_value,
             subdivision_boundary_penalty = subdivision_boundary_penalty,
-            name_col = facility_name_col, barrier_penalty = barrier_penalty,
-            starter_rings = 2
+            name_col = facility_name_col,
+            starter_rings = 2, tracks = tracks()
           ), shared_pop_args))
         })
       } else {
@@ -960,7 +989,7 @@ initialHealthAreaGenerationServer <- function(
             barrier_crossing_list = barrier_crossing_list_value,
             subdivision_crossing_list    = subdivision_crossing_list_value,
             subdivision_boundary_penalty = subdivision_boundary_penalty,
-            n_dfa = n_dfa, seed = seed_val, barrier_penalty = barrier_penalty,
+            n_dfa = n_dfa, seed = seed_val,
             starter_rings = 2
           ), shared_pop_args))
         })
@@ -995,6 +1024,10 @@ initialHealthAreaGenerationServer <- function(
         barrier_crossing_list        = barrier_crossing_list_value,
         subdivision_crossing_list    = subdivision_crossing_list_value,
         friction_path                = friction_path_value,
+        # Drawn from tracks: which cells they decided, and how clear they were
+        from_tracks                  = start_info$from_tracks,
+        clear_share                  = start_info$clear_share,
+        unlinked                     = start_info$unlinked,
         grid_spec                    = grid_info$grid_spec
       )
       })

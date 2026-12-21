@@ -528,3 +528,13 @@ table.dataTable tbody td.selected {
 .leaflet-tooltip.hf-label::before {
   display: none;
 }
+
+/* Drafts on the maps (paint-app.js, "Drafts") */
+.paint-draft-note { position: absolute; bottom: 6px; left: 8px; z-index: 900; padding: 2px 8px; border-radius: 4px; background: rgba(255,255,255,0.85); font-size: 11px; color: #475569; pointer-events: none; }
+.paint-draft-offer { position: absolute; inset: 0; z-index: 1100; display: flex; align-items: center; justify-content: center; background: rgba(255,255,255,0.6); cursor: default; }
+.paint-draft-box { max-width: 320px; padding: 16px 20px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; font-size: 13px; color: #334155; text-align: center; }
+.paint-draft-box .btn { margin: 0 4px; }
+
+/* Full-screen map: above the page, below windows (1050) and notices */
+.paint-fullscreen { position: fixed !important; inset: 0; width: 100vw !important; height: 100vh !important; z-index: 1040; }
+.paint-fs-btn { font-size: 16px; }

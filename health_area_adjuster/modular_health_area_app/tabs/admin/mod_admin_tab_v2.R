@@ -275,17 +275,50 @@ adminTabServer <- function(id, districts_shp, username_r = reactive('admin')) {
                 ns_str, df$campaign_id[i], label)
         manage_btn <- sprintf('<button class="btn btn-default btn-xs" onclick="Shiny.setInputValue(\'%smanage_districts_row\', %d, {priority:\'event\'})">Manage districts</button>',
                 ns_str, df$campaign_id[i])
-        paste(toggle_btn, manage_btn)
+        team_btn <- sprintf('<button class="btn btn-default btn-xs" onclick="Shiny.setInputValue(\'%stoggle_team_areas_row\', %d, {priority:\'event\'})">Turn team areas %s</button>',
+                ns_str, df$campaign_id[i], if (isTRUE(df$team_areas_enabled[i])) 'off' else 'on')
+        paste(toggle_btn, manage_btn, team_btn)
       }, character(1))
       display <- data.frame(
         Campaign = df$campaign_name, Description = df$description %||% '',
         `Created by` = df$created_by, Created = format(df$created_at, '%d %b %Y'),
-        Active = ifelse(df$is_active, 'Yes', 'No'), Action = df$Action,
+        Active = ifelse(df$is_active, 'Yes', 'No'),
+        `Team areas` = ifelse(df$team_areas_enabled, 'On', 'Off'), Action = df$Action,
         check.names = FALSE, stringsAsFactors = FALSE
       )
       DT::datatable(display, escape = FALSE, rownames = FALSE, selection = 'none',
                     options = list(dom = 't', paging = FALSE))
     })
+
+    # ── Team areas on/off for a campaign ─────────────────────────────────────
+    team_toggle_target <- reactiveVal(NULL)
+    observeEvent(input$toggle_team_areas_row, {
+      df <- campaigns_rv(); row <- df[df$campaign_id == input$toggle_team_areas_row, , drop = FALSE]
+      req(nrow(row) == 1)
+      turn_on <- !isTRUE(row$team_areas_enabled[1])
+      team_toggle_target(list(campaign_id = row$campaign_id[1], on = turn_on))
+      showModal(modalDialog(
+        title = sprintf('Turn team areas %s for %s?', if (turn_on) 'on' else 'off', row$campaign_name[1]), easyClose = TRUE,
+        footer = tagList(modalButton('Cancel'),
+                         actionButton(session$ns('confirm_toggle_team_areas'), if (turn_on) 'Turn on' else 'Turn off', class = 'btn btn-primary')),
+        if (turn_on)
+          p('Team areas will show again. Published team maps whose health areas have been republished since will be unpublished and kept as drafts.')
+        else
+          p('Team areas will be hidden from this campaign, including maps and exports, and will no longer prevent health areas from being published. Existing team maps are kept.')
+      ))
+    }, ignoreInit = TRUE)
+
+    observeEvent(input$confirm_toggle_team_areas, {
+      tg <- team_toggle_target(); req(!is.null(tg))
+      removeModal(); team_toggle_target(NULL)
+      tryCatch({
+        n <- db_set_campaign_team_areas(pool, tg$campaign_id, tg$on)
+        refresh_campaigns(); refresh_progress()
+        showNotification(paste0('Team areas turned ', if (tg$on) 'on.' else 'off.',
+                                if (n > 0) sprintf(' %d team map(s) unpublished.', n) else ''),
+                         type = 'message', duration = 5)
+      }, error = function(e) showNotification(paste('Failed:', e$message), type = 'error', duration = 6))
+    }, ignoreInit = TRUE)
 
     # ── Manage districts (assignment + bundled carry-forward) ────────────────
     manage_districts_campaign_id <- reactiveVal(NULL)
@@ -489,7 +522,8 @@ adminTabServer <- function(id, districts_shp, username_r = reactive('admin')) {
         ),
         tags$p(style = 'font-size:12px;color:#64748b;margin-bottom:10px;',
               'For each district below, carrying forward brings in its most recently published health-area ',
-              'map and any published team-area maps from another campaign, and marks them published here too.'),
+              if (db_campaign_has_team_areas(pool, cid)) 'map and any published team-area maps from another campaign, and marks them published here too.'
+              else 'map from another campaign, and marks it published here too. Team areas are off for this campaign, so team maps are not copied.'),
         div(rows_ui)
       ))
       pending_carry_forward_cid(cid)
@@ -524,6 +558,7 @@ adminTabServer <- function(id, districts_shp, username_r = reactive('admin')) {
         textInput(session$ns('new_campaign_name'), 'Campaign name'),
         dateInput(session$ns('new_campaign_start'), 'Start date', value = Sys.Date()),
         textAreaInput(session$ns('new_campaign_desc'), 'Description (optional)', rows = 3),
+        checkboxInput(session$ns('new_campaign_teams'), 'Include team areas', value = FALSE),
         footer = tagList(modalButton('Cancel'),
                          actionButton(session$ns('confirm_add_campaign'), 'Create', class = 'btn btn-primary'))
       ))
@@ -534,7 +569,8 @@ adminTabServer <- function(id, districts_shp, username_r = reactive('admin')) {
       if (!nzchar(nm)) { showNotification('Campaign name is required.', type = 'warning', duration = 3); return() }
       sd <- input$new_campaign_start
       if (length(sd) != 1 || is.na(sd)) { showNotification('Start date is required.', type = 'warning', duration = 3); return() }
-      res <- tryCatch(db_create_campaign(pool, nm, input$new_campaign_desc %||% '', current_user(), sd),
+      res <- tryCatch(db_create_campaign(pool, nm, input$new_campaign_desc %||% '', current_user(), sd,
+                                         team_areas_enabled = isTRUE(input$new_campaign_teams)),
                       error = function(e) { showNotification(paste('Failed:', e$message), type = 'error', duration = 6); NULL })
       # db_create_campaign() swallows its own errors and returns NULL
       if (is.null(res)) { showNotification('Failed to create campaign -- see R console for details.', type = 'error', duration = 6); return() }
@@ -591,7 +627,7 @@ adminTabServer <- function(id, districts_shp, username_r = reactive('admin')) {
         Facilities          = vapply(df$has_facilities, .flag, character(1)),
         IDP                   = vapply(df$has_idp, .flag, character(1)),
         `Health Areas`          = ifelse(is.na(n_health_areas), '\u2013', as.character(n_health_areas)),
-        `Team Areas`              = ifelse(is.na(n_health_areas), '\u2013',
+        `Team Areas`              = if (!db_campaign_has_team_areas(pool, df$campaign_id[1])) 'Off' else ifelse(is.na(n_health_areas), '\u2013',
                                           sprintf('%d of %d', team_count_safe, n_health_areas_safe)),
         check.names = FALSE, stringsAsFactors = FALSE
       )
@@ -694,8 +730,9 @@ adminTabServer <- function(id, districts_shp, username_r = reactive('admin')) {
           DT::DTOutput(session$ns('boundary_review_table'), width = '100%'),
           div(class = 'mini-label', style = 'margin: 16px 0 4px;', 'Health area versions'),
           DT::DTOutput(session$ns('ha_version_table'), width = '100%'),
-          div(class = 'mini-label', style = 'margin: 16px 0 4px;', 'Team area versions, by health area'),
-          DT::DTOutput(session$ns('ta_version_table'), width = '100%')
+          if (db_campaign_has_team_areas(pool, campaign_id)) tagList(
+            div(class = 'mini-label', style = 'margin: 16px 0 4px;', 'Team area versions, by health area'),
+            DT::DTOutput(session$ns('ta_version_table'), width = '100%'))
         )
       ))
     }

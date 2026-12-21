@@ -87,6 +87,37 @@ db_connect <- function() {
 
 
 # =============================================================================
+# Drafts: unsubmitted work on a map, one per person, map kind and version
+# (helpers/boundary_editor.R). key = list(kind, version_id, username).
+# =============================================================================
+MAP_AUTOSAVES_DDL <- "CREATE TABLE IF NOT EXISTS map_autosaves (
+    kind text NOT NULL, version_id integer NOT NULL, username text NOT NULL,
+    saved_at timestamptz NOT NULL DEFAULT NOW(), state text NOT NULL,
+    PRIMARY KEY (kind, version_id, username))"
+
+#' Returns when it was stored, in milliseconds since 1970 (for the browser).
+db_put_autosave <- function(pool, key, state) {
+  txt <- gsub('\n', '', jsonlite::base64_enc(memCompress(serialize(state, NULL), 'gzip')), fixed = TRUE)
+  .db_query(pool, "
+    INSERT INTO map_autosaves (kind, version_id, username, saved_at, state) VALUES (?k, ?v, ?u, NOW(), ?s)
+    ON CONFLICT (kind, version_id, username) DO UPDATE SET saved_at = NOW(), state = EXCLUDED.state
+    RETURNING EXTRACT(EPOCH FROM saved_at)::float8 * 1000 AS at",
+    list(k = key$kind, v = as.integer(key$version_id), u = key$username, s = txt))$at
+}
+
+db_get_autosave <- function(pool, key) {
+  r <- .db_query(pool, "SELECT EXTRACT(EPOCH FROM saved_at)::float8 * 1000 AS at, state FROM map_autosaves
+    WHERE kind = ?k AND version_id = ?v AND username = ?u", list(k = key$kind, v = as.integer(key$version_id), u = key$username))
+  if (!nrow(r)) return(NULL)
+  list(at = r$at, state = unserialize(memDecompress(jsonlite::base64_dec(r$state), 'gzip')))
+}
+
+db_delete_autosave <- function(pool, key)
+  .db_execute(pool, "DELETE FROM map_autosaves WHERE kind = ?k AND version_id = ?v AND username = ?u",
+              list(k = key$kind, v = as.integer(key$version_id), u = key$username))
+
+
+# =============================================================================
 # SECTION 1: Users  (district scoping removed — any user, any district)
 # =============================================================================
 
@@ -147,9 +178,14 @@ db_delete_user <- function(pool, username) {
 # SECTION 2: Campaigns  (admin-created, shared across all users)
 # =============================================================================
 
+# Whether campaign row `c` maps team areas. Read through to_jsonb() so a
+# database without the team_areas_enabled column yet counts as on.
+.TEAM_AREAS_ON_SQL <- "COALESCE((to_jsonb(c)->>'team_areas_enabled')::boolean, TRUE)"
+
 db_get_campaigns <- function(pool, active_only = TRUE) {
-  sql <- "SELECT campaign_id, campaign_name, description, start_date, boundary_set, created_by, created_at, is_active
-          FROM campaigns"
+  sql <- paste0("SELECT campaign_id, campaign_name, description, start_date, boundary_set, created_by, created_at, is_active, ",
+                .TEAM_AREAS_ON_SQL, " AS team_areas_enabled
+          FROM campaigns c")
   if (active_only) sql <- paste(sql, "WHERE is_active = TRUE")
   sql <- paste(sql, "ORDER BY start_date DESC, created_at DESC")
   tryCatch(.db_query(pool, sql), error = function(e) { cat('[db] get_campaigns error:', e$message, '\n'); NULL })
@@ -162,20 +198,57 @@ db_get_campaigns <- function(pool, active_only = TRUE) {
 #' The campaign's district boundary set is whichever set is current at
 #' creation (boundary_sets.is_current) and never changes afterwards on its
 #' own -- loading a newer set later doesn't move existing campaigns.
-db_create_campaign <- function(pool, campaign_name, description, created_by, start_date) {
+db_create_campaign <- function(pool, campaign_name, description, created_by, start_date, team_areas_enabled = FALSE) {
   tryCatch({
     start_date <- as.Date(start_date)
     if (length(start_date) != 1 || is.na(start_date)) stop('start_date is required')
     cur_set <- .db_query(pool, "SELECT set_label FROM boundary_sets WHERE is_current")
     if (nrow(cur_set) == 0) stop('no boundary set is marked current')
     row <- .db_query(pool, "
-      INSERT INTO campaigns (campaign_name, description, created_by, start_date, boundary_set)
-      VALUES (?n, ?d, ?u, ?s, (SELECT set_label FROM boundary_sets WHERE is_current))
+      INSERT INTO campaigns (campaign_name, description, created_by, start_date, team_areas_enabled, boundary_set)
+      VALUES (?n, ?d, ?u, ?s, ?t, (SELECT set_label FROM boundary_sets WHERE is_current))
       RETURNING campaign_id
     ", list(n = campaign_name, d = description %||% NA_character_, u = created_by,
-            s = format(start_date)))
+            s = format(start_date), t = isTRUE(team_areas_enabled)))
     as.integer(row$campaign_id[1])
   }, error = function(e) { cat('[db] create_campaign error:', e$message, '\n'); NULL })
+}
+
+#' Does this campaign map team areas? TRUE when unknown.
+db_campaign_has_team_areas <- function(pool, campaign_id) {
+  if (is.null(campaign_id) || length(campaign_id) != 1 || is.na(campaign_id)) return(TRUE)
+  r <- tryCatch(.db_query(pool, paste0("SELECT ", .TEAM_AREAS_ON_SQL, " AS on_ FROM campaigns c WHERE campaign_id = ?c"),
+                          list(c = as.integer(campaign_id))),
+                error = function(e) { cat('[db] campaign_has_team_areas error:', e$message, '\n'); NULL })
+  is.null(r) || nrow(r) == 0 || isTRUE(r$on_[1])
+}
+
+#' Turn team areas on or off for a campaign. Off hides them and stops them
+#' blocking health-area publishing; nothing is deleted. Health areas may
+#' have been republished while off, so turning back on unpublishes (keeps
+#' as drafts) any team map not drawn on the current health-area version.
+#' Returns how many were unpublished.
+db_set_campaign_team_areas <- function(pool, campaign_id, enabled) {
+  conn <- pool::poolCheckout(pool)
+  on.exit(pool::poolReturn(conn))
+  cid <- as.integer(campaign_id)
+  tryCatch({
+    DBI::dbBegin(conn)
+    DBI::dbExecute(conn, "UPDATE campaigns SET team_areas_enabled = $1 WHERE campaign_id = $2",
+                   list(isTRUE(enabled), cid))
+    n <- if (!isTRUE(enabled)) 0L else DBI::dbExecute(conn, "
+      UPDATE team_area_versions t SET is_shared = FALSE, last_updated_at = NOW()
+      WHERE t.campaign_id = $1 AND t.is_shared = TRUE
+        AND NOT EXISTS (SELECT 1 FROM mapping_versions m
+                        WHERE m.version_id = t.based_on_health_area_version_id
+                          AND m.is_shared = TRUE AND m.archived_at IS NULL)
+    ", list(cid))
+    DBI::dbCommit(conn)
+    as.integer(n)
+  }, error = function(e) {
+    tryCatch(DBI::dbRollback(conn), error = function(e2) NULL)
+    stop(e)
+  })
 }
 
 db_set_campaign_active <- function(pool, campaign_id, is_active) {
@@ -512,13 +585,17 @@ db_create_blank_version <- function(pool, owner_username, campaign_id, district_
 #' anymore, and a health-area branch says nothing about what should happen
 #' to any team-area versions pinned to the ORIGINAL version (that's the
 #' locking/staleness mechanism, not something a branch handles).
+#'
+#' with_areas = FALSE: everything except the health areas and their targets --
+#' scope, landmarks and coordination sites -- for a map drawn anew from where
+#' that campaign's teams went (helpers/track_drawing.R).
 db_branch_version <- function(pool, source_version_id, owner_username,
-                              target_campaign_id, district_name) {
+                              target_campaign_id, district_name, with_areas = TRUE) {
   conn <- pool::poolCheckout(pool)
   on.exit(pool::poolReturn(conn))
   tryCatch({
     ver <- .next_version_number(conn, owner_username, target_campaign_id, district_name)
-    row <- DBI::dbGetQuery(conn, "
+    row <- DBI::dbGetQuery(conn, sprintf("
       INSERT INTO mapping_versions (
         owner_username, campaign_id, district_name, version_number, branched_from_id,
         submitted_by,
@@ -536,10 +613,9 @@ db_branch_version <- function(pool, source_version_id, owner_username,
         $2,
         facilities_locked_at, odk_sf, app_sf,
         boundary_locked_at, district_boundary_sf,
-        saved_dfa_sf, dfa_names, current_assignments, team_targets,
-        smoothed_dfa_sf, smoothing_generated_at,
-        landmarks, idp_settlements, dfa_worldpop_pop,
-        has_landmarks, has_facilities, has_idp, has_health_areas,
+        %s,
+        landmarks, idp_settlements, %s,
+        has_landmarks, has_facilities, has_idp, %s,
         -- Campaign scope lives on this row too; without these a fork
         -- (any edit of a published version) or a carry-forward silently
         -- dropped the district's scope.
@@ -548,11 +624,12 @@ db_branch_version <- function(pool, source_version_id, owner_username,
         -- Health area / coordination site IDs follow the boundaries.
         health_area_ids,
         -- The paint grid the saved cell assignments belong to.
-        paint_grid_spec
+        %s
       FROM mapping_versions
       WHERE version_id = $1
       RETURNING version_id
-    ", list(as.integer(source_version_id), owner_username, as.integer(target_campaign_id),
+    ", if (with_areas) 'saved_dfa_sf, dfa_names, current_assignments, team_targets, smoothed_dfa_sf, smoothing_generated_at' else 'NULL, NULL, NULL, NULL, NULL, NULL',
+       if (with_areas) 'dfa_worldpop_pop' else 'NULL', if (with_areas) 'has_health_areas' else 'FALSE', if (with_areas) 'paint_grid_spec' else 'NULL'), list(as.integer(source_version_id), owner_username, as.integer(target_campaign_id),
              district_name, ver))
     if (nrow(row) == 0) stop('source version not found')
     as.integer(row$version_id[1])
@@ -1000,12 +1077,14 @@ db_publish_version <- function(pool, version_id, actor_role = 'user') {
       list(as.integer(version_id)))
     if (nrow(target) == 0) stop('version not found')
 
-    locked <- DBI::dbGetQuery(conn, "
-      SELECT 1 FROM team_area_versions
-      WHERE campaign_id = $1 AND district_name = $2
-        AND is_shared = TRUE AND archived_at IS NULL
+    # Campaigns with team areas off are never locked.
+    locked <- DBI::dbGetQuery(conn, paste0("
+      SELECT 1 FROM team_area_versions t JOIN campaigns c ON c.campaign_id = t.campaign_id
+      WHERE t.campaign_id = $1 AND t.district_name = $2
+        AND t.is_shared = TRUE AND t.archived_at IS NULL
+        AND ", .TEAM_AREAS_ON_SQL, "
       LIMIT 1
-    ", list(target$campaign_id[1], target$district_name[1]))
+    "), list(target$campaign_id[1], target$district_name[1]))
     if (nrow(locked) > 0) {
       stop(paste0(
         'This district is locked: at least one health area has a published team-area map. ',
@@ -1053,12 +1132,13 @@ db_publish_version <- function(pool, version_id, actor_role = 'user') {
 #' district locks together, not just the one(s) with current team areas.
 db_district_has_locked_team_areas <- function(pool, campaign_id, district_name) {
   row <- tryCatch(
-    .db_query(pool, "
-      SELECT 1 AS x FROM team_area_versions
-      WHERE campaign_id = ?c AND district_name = ?d
-        AND is_shared = TRUE AND archived_at IS NULL
+    .db_query(pool, paste0("
+      SELECT 1 AS x FROM team_area_versions t JOIN campaigns c ON c.campaign_id = t.campaign_id
+      WHERE t.campaign_id = ?c AND t.district_name = ?d
+        AND t.is_shared = TRUE AND t.archived_at IS NULL
+        AND ", .TEAM_AREAS_ON_SQL, "
       LIMIT 1
-    ", list(c = as.integer(campaign_id), d = district_name)),
+    "), list(c = as.integer(campaign_id), d = district_name)),
     error = function(e) { cat('[db] district_has_locked_team_areas error:', e$message, '\n'); NULL }
   )
   !is.null(row) && nrow(row) > 0
@@ -1550,7 +1630,9 @@ db_health_area_id_for_name <- function(pool, campaign_id, district_name, health_
 .tav_ha_clause <- function(ha_id) if (is.null(ha_id)) "FALSE" else "health_area_id = ?hid"
 .tav_ha_params <- function(ha_id) if (is.null(ha_id)) list() else list(hid = ha_id)
 
-#' The current shared (published) team-area version for one health area, if any.
+#' The current shared (published) team-area version for one health area, if
+#' any. NULL when the campaign has team areas off, which is what keeps them
+#' out of every map and export.
 db_get_current_team_area_version <- function(pool, campaign_id, district_name, health_area_name) {
   hid <- db_health_area_id_for_name(pool, campaign_id, district_name, health_area_name)
   if (is.null(hid)) return(NULL)
@@ -1559,9 +1641,10 @@ db_get_current_team_area_version <- function(pool, campaign_id, district_name, h
       SELECT %s FROM team_area_versions
       WHERE campaign_id = ?c AND %s
         AND is_shared = TRUE AND archived_at IS NULL
+        AND EXISTS (SELECT 1 FROM campaigns c WHERE c.campaign_id = ?c AND %s)
       ORDER BY shared_at DESC NULLS LAST
       LIMIT 1
-    ", .tav_full_cols, .tav_ha_clause(hid)), c(list(c = as.integer(campaign_id)), .tav_ha_params(hid))),
+    ", .tav_full_cols, .tav_ha_clause(hid), .TEAM_AREAS_ON_SQL), c(list(c = as.integer(campaign_id)), .tav_ha_params(hid))),
     error = function(e) { cat('[db] get_current_team_area_version error:', e$message, '\n'); NULL }
   )
   if (is.null(rows) || nrow(rows) == 0) return(NULL)
@@ -1644,6 +1727,9 @@ db_publish_team_area <- function(pool, team_version_id) {
       FROM team_area_versions WHERE team_version_id = $1
     ", list(as.integer(team_version_id)))
     if (nrow(target) == 0) stop('team-area version not found')
+    on <- DBI::dbGetQuery(conn, paste0("SELECT ", .TEAM_AREAS_ON_SQL, " AS on_ FROM campaigns c WHERE campaign_id = $1"),
+                          list(target$campaign_id[1]))$on_
+    if (!isTRUE(on)) stop('Team areas are turned off for this campaign.')
 
     current_ha <- DBI::dbGetQuery(conn, "
       SELECT version_id FROM mapping_versions
@@ -1851,6 +1937,29 @@ db_get_carry_forward_source <- function(pool, target_campaign_id, district_name)
   rows[1, ]
 }
 
+#' Campaigns whose published health areas a new draft can start from, newest
+#' first. Same rules as db_get_carry_forward_source(), but every campaign with
+#' the same district boundary rather than only the latest. list() if none.
+db_boundary_starts <- function(pool, campaign_id, district_name) {
+  r <- tryCatch(.db_query(pool, "
+      SELECT mv.version_id, c.campaign_name, to_char(c.start_date, 'FMMonth YYYY') AS month
+      FROM mapping_versions mv
+      JOIN campaigns c ON c.campaign_id = mv.campaign_id
+      JOIN campaigns t ON t.campaign_id = ?t
+      JOIN boundary_set_districts td ON td.set_label = t.boundary_set AND td.district_name = ?d
+      LEFT JOIN boundary_set_districts sd ON sd.set_label = c.boundary_set AND sd.dist_uid = td.dist_uid
+      WHERE mv.dist_uid = td.dist_uid AND mv.is_shared AND mv.archived_at IS NULL AND mv.has_health_areas
+        AND mv.campaign_id <> ?t AND NOT (lower(trim(c.campaign_name)) = ANY (?x::text[]))
+        AND (c.boundary_set = t.boundary_set OR (sd.shape_key IS NOT NULL AND sd.shape_key = td.shape_key))
+      ORDER BY c.start_date DESC, c.campaign_id DESC",
+      list(t = as.integer(campaign_id), d = district_name,
+           x = paste0('{', paste0('"', tolower(trimws(CARRY_FORWARD_EXCLUDED_CAMPAIGNS)), '"', collapse = ','), '}'))),
+    error = function(e) { cat('[db] boundary_starts error:', e$message, '\n'); NULL })
+  if (is.null(r)) return(list())
+  lapply(seq_len(nrow(r)), function(i) list(version_id = as.integer(r$version_id[i]),
+    label = if (is.na(r$month[i])) r$campaign_name[i] else sprintf('%s (%s)', r$campaign_name[i], r$month[i])))
+}
+
 #' Bundled carry-forward for one district newly assigned to
 #' target_campaign_id: takes the source from db_get_carry_forward_source()
 #' (the district's published version in the most recent earlier campaign by
@@ -1892,6 +2001,9 @@ db_carry_forward_district_to_campaign <- function(pool, target_campaign_id, dist
   if (is.null(new_ha_id)) stop('failed to carry forward health-area version')
   db_publish_version(pool, new_ha_id, actor_role = 'admin')
 
+  if (!db_campaign_has_team_areas(pool, target_campaign_id))
+    return(list(health_area_version_id = new_ha_id, team_area_version_ids = integer(0)))
+
   conn <- pool::poolCheckout(pool)
   on.exit(pool::poolReturn(conn))
 
@@ -1925,12 +2037,16 @@ db_carry_forward_district_to_campaign <- function(pool, target_campaign_id, dist
         SELECT
           $2, $3, $4, health_area_name,
           $5, $6, team_version_id, $2,
-          saved_team_sf, team_names, current_team_assignments,
-          smoothed_team_sf, smoothing_generated_at,
+          -- Older maps say 'Team 1'; in the new campaign it is 'Team area 1'.
+          regexp_replace(saved_team_sf::text, '\"Team ([0-9]+)\"', '\"Team area \\1\"', 'g')::jsonb,
+          regexp_replace(team_names::text, '\"Team ([0-9]+)\"', '\"Team area \\1\"', 'g')::jsonb,
+          regexp_replace(current_team_assignments::text, '\"Team ([0-9]+)\"', '\"Team area \\1\"', 'g')::jsonb,
+          regexp_replace(smoothed_team_sf::text, '\"Team ([0-9]+)\"', '\"Team area \\1\"', 'g')::jsonb, smoothing_generated_at,
           -- Field-verified team populations and the stored WorldPop
           -- figures carry forward with the boundaries they belong to.
-          team_field_pop_overrides, team_worldpop_pop,
-          health_area_id, facility_id, team_ids, paint_grid_spec
+          regexp_replace(team_field_pop_overrides::text, '\"Team ([0-9]+)\"', '\"Team area \\1\"', 'g')::jsonb,
+          regexp_replace(team_worldpop_pop::text, '\"Team ([0-9]+)\"', '\"Team area \\1\"', 'g')::jsonb,
+          health_area_id, facility_id, regexp_replace(team_ids::text, '\"Team ([0-9]+)\"', '\"Team area \\1\"', 'g')::jsonb, paint_grid_spec
         FROM team_area_versions
         WHERE team_version_id = $1
         RETURNING team_version_id

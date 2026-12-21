@@ -47,7 +47,7 @@
 #' @param max_iter        integer, cap on Lloyd's-algorithm iterations.
 #'
 #' @return sf POINT object (CRS 3857) with one column `team_name` =
-#'   "Team 1", "Team 2", etc. — pass this directly as `facility_seed_sf` to
+#'   "Team area 1", "Team area 2", etc. — pass this directly as `facility_seed_sf` to
 #'   a second initialHealthAreaGenerationServer instance scoped to this
 #'   health area, with `facility_name_col = "team_name"`.
 compute_team_area_seeds <- function(health_area_sf, u5_rast, n_teams,
@@ -158,7 +158,49 @@ compute_team_area_seeds <- function(health_area_sf, u5_rast, n_teams,
     lapply(seq_len(n_teams), function(k) sf::st_point(centers[k, ])),
     crs = 3857
   )
-  sf::st_sf(team_name = paste("Team", seq_len(n_teams)), geometry = pts_sfc)
+  sf::st_sf(team_name = paste("Team area", seq_len(n_teams)), geometry = pts_sfc)
+}
+
+# ---- Names and numbers -------------------------------------------------------
+# Team areas are called "Team area 1", "Team area 2", ... (not "Team 1", which
+# supervisors confused with the teams in GTS). Maps from before January 2027
+# still say "Team 1"; both forms count as numbered here.
+
+#' Number in "Team area 3" / "Team 3"; NA for any other name
+team_area_number <- function(x) suppressWarnings(as.integer(sub('^\\s*team\\s*(area\\s*)?0*([0-9]+)\\s*$', '\\2', tolower(x))))
+
+#' What the user typed as a name: "5", "team 5" and "Team area 5" all mean the
+#' numbered name; anything else is kept as typed.
+team_area_name <- function(x) { x <- trimws(x); n <- if (grepl('^[0-9]+$', x)) as.integer(x) else team_area_number(x); if (is.na(n)) x else paste('Team area', n) }
+
+#' Names in number order, others after
+sort_team_areas <- function(x) x[order(is.na(team_area_number(x)), team_area_number(x), x)]
+
+#' New numbers for the numbered team areas, along a path so that each number is
+#' next door to the one before where the map allows it, starting in the north-west.
+#' Areas with a name of their own keep it. Returns c(old name = new name).
+number_team_areas <- function(team_sf, name_col = 'dfa_name', keep = extra_dfa_names) {
+  nm <- as.character(team_sf[[name_col]]); use <- !nm %in% keep & !is.na(team_area_number(nm)); nm <- nm[use]; n <- length(nm)
+  if (!n) return(character())
+  if (n == 1) return(stats::setNames('Team area 1', nm))
+  old <- suppressMessages(sf::sf_use_s2(FALSE)); on.exit(suppressMessages(sf::sf_use_s2(old)))
+  g <- suppressWarnings(sf::st_transform(sf::st_geometry(team_sf)[use], 3857)); xy <- suppressWarnings(sf::st_coordinates(sf::st_centroid(g)))
+  d <- as.matrix(stats::dist(xy)); d <- d / mean(d[upper.tri(d)]); b <- sf::st_boundary(g); near <- sf::st_is_within_distance(g, dist = 1)
+  # neighbours share at least 10 m of border; touching at a corner doesn't count
+  cost <- d + 100
+  for (i in seq_len(n)) for (j in near[[i]]) if (j > i) { l <- suppressWarnings(sf::st_intersection(sf::st_buffer(b[i], 1), b[j])); if (length(l) && sum(as.numeric(sf::st_length(l))) >= 10) cost[i, j] <- cost[j, i] <- d[i, j] }
+  len <- function(p) sum(cost[cbind(p[-n], p[-1])])
+  improve <- function(p) { best <- len(p)
+    repeat { found <- FALSE
+      for (i in seq_len(n)) for (j in seq_len(n)) { if (i == j) next
+        tries <- list(append(p[-i], p[i], j - 1)); if (i < j) tries[[2]] <- { q <- p; q[i:j] <- rev(q[i:j]); q }   # move one, or turn a stretch round
+        for (q in tries) if (len(q) < best - 1e-9) { p <- q; best <- len(q); found <- TRUE } }
+      if (!found) return(p) } }
+  paths <- lapply(seq_len(n), function(s) { p <- s; while (length(p) < n) { r <- setdiff(seq_len(n), p); p <- c(p, r[which.min(cost[p[length(p)], r])]) }; p })
+  paths <- lapply(paths[order(vapply(paths, len, 0))][seq_len(min(5, n))], improve); p <- paths[[which.min(vapply(paths, len, 0))]]
+  nw <- xy[, 2] - xy[, 1]; if (nw[p[n]] > nw[p[1]]) p <- rev(p)
+  free <- setdiff(seq_len(n + sum(!use)), team_area_number(as.character(team_sf[[name_col]])[!use]))
+  stats::setNames(paste('Team area', free[seq_len(n)]), nm[p])
 }
 
 #' Number of teams for a health area, from admin-configured generation

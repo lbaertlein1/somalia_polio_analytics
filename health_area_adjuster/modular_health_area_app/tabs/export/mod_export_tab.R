@@ -143,6 +143,14 @@ exportTabServer <- function(id, districts_shp) {
       if (!nzchar(v)) NULL else as.integer(v)
     })
     
+    # Team maps are only offered when the campaign maps team areas.
+    observeEvent(campaign_id(), {
+      choices <- c('District overview' = 'district', 'Health areas' = 'health_area',
+                   if (db_campaign_has_team_areas(pool, campaign_id())) c('Team areas (one map per team)' = 'team_area'))
+      updateCheckboxGroupInput(session, 'print_levels', choices = choices,
+                               selected = intersect(input$print_levels, choices), inline = TRUE)
+    })
+
     # Only campaign-assigned districts are ever exportable here — same
     # scoping as the intro table, never every district in districts_shp.
     campaign_district_choices <- reactive({

@@ -32,6 +32,9 @@ teamAreaMapServer <- function(id) {
       # Refine-mode (vertex) undo stack depth -- same derived-id pattern
       # as vertex_geojson above.
       vertex_undo_count    = reactive(input$paint_assignments_vertex_undo_count),
+      painted              = reactive(input$paint_assignments_painted),           # cells, shortly after each stroke
+      autosave_choice      = reactive(input$paint_assignments_autosave_choice),   # 'continue' or 'discard' an earlier draft
+      refine_edit          = reactive(input$paint_assignments_refine_edit),   # map after a drag in Refine
       cleanup_result       = reactive(input$paint_assignments_cleanup_result),
       map_id               = session$ns("paint_map"),
       loading_overlay_id   = session$ns("loading_overlay"),

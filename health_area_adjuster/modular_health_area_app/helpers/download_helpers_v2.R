@@ -294,6 +294,11 @@
     'dist_id, reg_cd           District ID (e.g. BAN-WBR) / region code',
     '', 'Population fields are blank for excluded areas and for districts with no published health areas.',
     'Disclaimer: for campaign planning purposes only -- boundaries and figures are estimates, not official statistics.')
+  # Team areas off for the campaign: no team layers, so no team notes.
+  if (!any(startsWith(files, 'team_areas_'))) {
+    lines <- lines[!grepl('^"<health area> - team area not mapped"|^ta_id |^health_area \\[ha_name\\]', lines)]
+    lines <- gsub(' | team area not mapped', '', gsub(' | team area |', ' |', lines, fixed = TRUE), fixed = TRUE)
+  }
   writeLines(lines, file.path(dir, 'README.txt'), useBytes = FALSE)
 }
 
@@ -522,8 +527,10 @@ build_district_download_v2 <- function(file, district_name, zone = '', region = 
   team_layer <- .add_area_type(.add_pop_fields(dplyr::bind_rows(.team_layer_filled(team_sf, ha_sf, snap$health_area_ids), oos), ha_pop_tbl, team_pop_tbl), 'team area')
   .write_sf(ha_layer,                      paste0('health_areas_with_excluded_areas.', spec$ext))
   .write_sf(.without_excluded(ha_layer),   paste0('health_areas_without_excluded_areas.', spec$ext))
-  .write_sf(team_layer,                    paste0('team_areas_with_excluded_areas.', spec$ext))
-  .write_sf(.without_excluded(team_layer), paste0('team_areas_without_excluded_areas.', spec$ext))
+  if (db_campaign_has_team_areas(pool, campaign_id)) {
+    .write_sf(team_layer,                    paste0('team_areas_with_excluded_areas.', spec$ext))
+    .write_sf(.without_excluded(team_layer), paste0('team_areas_without_excluded_areas.', spec$ext))
+  }
   if (!is.null(district_sf_for_fetch) && nrow(district_sf_for_fetch) > 0)
     .write_sf(sf::st_sf(area_type = 'district', geometry = sf::st_geometry(district_sf_for_fetch)), paste0('districts_with_excluded_areas.', spec$ext))
   if (!is.null(ha_layer) && nrow(ha_layer) > 0)
@@ -806,8 +813,10 @@ build_campaign_download_v2 <- function(file, campaign_id, format = 'geojson', pr
   team_all <- if (length(team_parts)) .add_area_type(.add_pop_fields(dplyr::bind_rows(team_parts), ha_pop_all, team_pop_all), 'team area') else NULL
   .write_combined_sf(ha_all,                      paste0('health_areas_with_excluded_areas.', spec$ext))
   .write_combined_sf(.without_excluded(ha_all),   paste0('health_areas_without_excluded_areas.', spec$ext))
-  .write_combined_sf(team_all,                    paste0('team_areas_with_excluded_areas.', spec$ext))
-  .write_combined_sf(.without_excluded(team_all), paste0('team_areas_without_excluded_areas.', spec$ext))
+  if (db_campaign_has_team_areas(pool, campaign_id)) {
+    .write_combined_sf(team_all,                    paste0('team_areas_with_excluded_areas.', spec$ext))
+    .write_combined_sf(.without_excluded(team_all), paste0('team_areas_without_excluded_areas.', spec$ext))
+  }
   .write_combined_sf(idp_parts,      paste0('idp_settlements.', spec$ext))
   .write_combined_sf(site_parts,     paste0('microplan_sites.', spec$ext))
   .write_combined_sf(landmark_parts, paste0('landmarks.', spec$ext))

@@ -130,6 +130,7 @@ introTabUI <- function(id) {
             align-items: center; gap: 6px; padding: 4px 6px 4px 8px; font-size: 12.5px; color: #1e293b;
             border-left: 4px solid transparent; border-bottom: 1px solid #f1f5f9;
           }
+          .intro-no-teams .intro-dist-row { grid-template-columns: minmax(0, 1fr) minmax(0, 0.75fr) minmax(0, 1.1fr) 248px; }
           .intro-dist-row > div { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
           .intro-dist-row > div.intro-dist-actions { overflow: visible; }
           .intro-dist-row.intro-dist-head > div { white-space: normal; line-height: 1.2; }
@@ -456,12 +457,22 @@ introTabUI <- function(id) {
 # Status key (names of .CAMPAIGN_MAP_COLORS) for a district assigned to
 # the campaign -- shared by the campaign map and the district list so the
 # two always agree.
-.district_status_key <- function(has_current_ha, n_ha, n_ta) {
+# With team areas off for the campaign, published health areas = complete.
+.district_status_key <- function(has_current_ha, n_ha, n_ta, team_on = TRUE) {
   if (!isTRUE(has_current_ha)) return('ha_not_mapped')
+  if (!isTRUE(team_on)) return('all_mapped')
   n_ha <- suppressWarnings(as.integer(n_ha))
   n_ta <- suppressWarnings(as.integer(n_ta))
   if (is.na(n_ha) || n_ha <= 0) return('ha_mapped_ta_pending')
   if (!is.na(n_ta) && n_ta >= n_ha) 'all_mapped' else 'ha_mapped_ta_pending'
+}
+
+# Labels of the statuses a campaign uses (no "team areas pending" when off).
+.campaign_map_labels <- function(team_on = TRUE) {
+  if (isTRUE(team_on)) return(.CAMPAIGN_MAP_LABELS)
+  l <- .CAMPAIGN_MAP_LABELS[c('not_associated', 'ha_not_mapped', 'all_mapped')]
+  l[['all_mapped']] <- 'Health areas mapped'
+  l
 }
 
 # .campaign_map_legend() removed -- replaced by output$campaign_map_cards
@@ -539,6 +550,9 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
       if (!nzchar(v)) return(NULL)
       as.integer(v)
     })
+
+    # Re-read on every return to this tab, like table_data().
+    team_on <- reactive({ active_tab(); db_campaign_has_team_areas(pool, campaign_id()) })
 
     region_lookup <- reactive({
       districts_shp_for_campaign(campaign_id()) |> sf::st_drop_geometry() |>
@@ -629,11 +643,11 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
         if (is.null(assigned) || !(dname %in% assigned$district_name)) return('not_associated')
         row <- if (!is.null(td)) td[td$district_name == dname, , drop = FALSE] else NULL
         if (is.null(row) || nrow(row) == 0) return('ha_not_mapped')
-        .district_status_key(row$has_current_ha[1], row$n_health_areas[1], row$n_teams_mapped[1])
+        .district_status_key(row$has_current_ha[1], row$n_health_areas[1], row$n_teams_mapped[1], team_on())
       }
 
       all_districts$status_key   <- vapply(as.character(all_districts$district_name), status_for, character(1))
-      all_districts$status_label <- unname(.CAMPAIGN_MAP_LABELS[all_districts$status_key])
+      all_districts$status_label <- unname(.campaign_map_labels(team_on())[all_districts$status_key])
       all_districts$fill_color   <- unname(.CAMPAIGN_MAP_COLORS[all_districts$status_key])
       cat("[campaign_map_debug] status_key table:", paste(capture.output(print(table(all_districts$status_key))), collapse = ' | '), "\n")
       cat("[campaign_map_debug] distinct fill_color values:", paste(unique(all_districts$fill_color), collapse = ', '), "\n")
@@ -675,7 +689,7 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
         class = 'intro-card-wrap',
         `data-unassoc` = as.character(jsonlite::toJSON(unassoc, auto_unbox = TRUE, na = 'string')),
         style = 'display:flex;gap:10px;margin-bottom:12px;flex-wrap:wrap;',
-        lapply(names(.CAMPAIGN_MAP_COLORS), function(key) {
+        lapply(names(.campaign_map_labels(team_on())), function(key) {
           div(
             style = sprintf(
               'flex:1;min-width:150px;background:%s;border-radius:8px;padding:10px 12px;',
@@ -683,7 +697,7 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
             ),
             div(class = 'intro-card-val', `data-key` = key,
                 style = 'font-size:22px;font-weight:700;color:#1e293b;', unname(counts[key])),
-            div(style = 'font-size:11px;color:#334155;', .CAMPAIGN_MAP_LABELS[[key]])
+            div(style = 'font-size:11px;color:#334155;', .campaign_map_labels(team_on())[[key]])
           )
         })
       )
@@ -807,14 +821,14 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
         title = sprintf('%s \u2014 Published Boundaries', dname), size = 'l', easyClose = TRUE,
         footer = modalButton('Close'),
         tags$p(style = 'font-size:11px;color:#94a3b8;margin:0 0 8px;',
-               'View only -- currently published health-area and team-area boundaries for this district.'),
+               'View only -- currently published ', if (team_on()) 'health-area and team-area' else 'health-area', ' boundaries for this district.'),
         leaflet::leafletOutput(session$ns('district_review_popup_map'), height = '420px'),
         tags$div(style = 'margin-top:14px;',
           tags$div(class = 'mini-label', 'Health Areas'),
           uiOutput(session$ns('district_review_scale_note')),
           tableOutput(session$ns('district_review_ha_table'))
         ),
-        tags$div(style = 'margin-top:10px;',
+        if (team_on()) tags$div(style = 'margin-top:10px;',
           tags$div(class = 'mini-label', 'Team Areas'),
           tableOutput(session$ns('district_review_ta_table'))
         )
@@ -951,7 +965,7 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
       # region/status filters and column sorting live in the static UI
       # (.intro-dist-* classes, introFilterDistricts(), introSortDistricts()).
       status_keys <- vapply(seq_len(nrow(df)), function(i)
-        .district_status_key(df$has_current_ha[i], df$n_health_areas[i], df$n_teams_mapped[i]), character(1))
+        .district_status_key(df$has_current_ha[i], df$n_health_areas[i], df$n_teams_mapped[i], team_on()), character(1))
 
       # District names go in as JSON string literals, HTML-escaped for the
       # attribute (.js_str) -- a hand-quoted '...' broke on names with an
@@ -991,17 +1005,19 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
         rn <- df$region_name[i] %||% ''
         HTML(sprintf(
           '<div class="intro-dist-row" data-name="%s" data-region="%s" data-status="%s" data-ha="%s" data-ta="%s" style="border-left-color:%s;">
-             <div class="intro-dist-name" title="%s">%s</div><div class="intro-dist-region-cell" title="%s">%s</div><div>%s</div><div>%s</div>
+             <div class="intro-dist-name" title="%s">%s</div><div class="intro-dist-region-cell" title="%s">%s</div><div>%s</div>%s
              <div class="intro-dist-actions">%s%s%s%s</div>
            </div>',
           htmltools::htmlEscape(tolower(dn), attribute = TRUE), htmltools::htmlEscape(rn, attribute = TRUE),
           status_keys[i], ha_key, ta_key, .CAMPAIGN_MAP_COLORS[[status_keys[i]]],
           htmltools::htmlEscape(dn, attribute = TRUE), htmltools::htmlEscape(dn),
           htmltools::htmlEscape(rn, attribute = TRUE), htmltools::htmlEscape(rn),
-          ha_txt, ta_txt,
+          ha_txt, if (team_on()) paste0('<div>', ta_txt, '</div>') else '',
           .action_btn('view_row_click', 'View', dn, has_ha, 'Nothing published yet'),
           .action_btn('ha_row_click', 'Health areas', dn, next_step = status_keys[i] == 'ha_not_mapped'),
-          .action_btn('team_row_click', 'Team areas', dn, has_ha, 'Needs health areas first',
+          # The health-area rename list lives behind this button, so it stays
+          # (as Rename) when the campaign has no team areas.
+          .action_btn('team_row_click', if (team_on()) 'Team areas' else 'Rename', dn, has_ha, 'Needs health areas first',
                       next_step = status_keys[i] == 'ha_mapped_ta_pending'),
           # Sites: opens the Sites tab on this district (any district,
           # mapped or not -- the site registry isn't tied to a version).
@@ -1016,9 +1032,10 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
             onclick = 'introSortDistricts(this)', label, tags$span(class = 'intro-dist-arrow'))
 
       status_keys_all <- c('ha_not_mapped', 'ha_mapped_ta_pending', 'all_mapped')
-      status_choices <- setNames(c('', status_keys_all), c('All statuses', unname(.CAMPAIGN_MAP_LABELS[status_keys_all])))
+      status_keys_all <- intersect(status_keys_all, names(.campaign_map_labels(team_on())))
+      status_choices <- setNames(c('', status_keys_all), c('All statuses', unname(.campaign_map_labels(team_on())[status_keys_all])))
       region_choices <- sort(unique(df$region_name[!is.na(df$region_name)]))
-      div(class = 'intro-dist-panel',
+      div(class = paste('intro-dist-panel', if (!team_on()) 'intro-no-teams'),
         div(class = 'intro-dist-toolbar',
           tags$input(type = 'search', class = 'form-control intro-dist-search', placeholder = 'Search district or region\u2026',
                      oninput = 'introFilterDistricts(this)'),
@@ -1032,7 +1049,7 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
         div(class = 'intro-dist-scroll',
           div(class = 'intro-dist-row intro-dist-head',
               .sort_head('District', 'name'), .sort_head('Region', 'region'),
-              .sort_head('Health areas', 'ha', 'num'), .sort_head('Team areas', 'ta', 'num'),
+              .sort_head('Health areas', 'ha', 'num'), if (team_on()) .sort_head('Team areas', 'ta', 'num'),
               div(class = 'intro-dist-count', style = 'text-align:right;text-transform:none;font-weight:400;',
                   sprintf('%d districts', nrow(df)))),
           div(class = 'intro-dist-body', lapply(seq_len(nrow(df)), row_html)),
@@ -1063,6 +1080,16 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
       .show_health_area_picker(dname)
     }, ignoreInit = TRUE)
 
+    # Ways to start from another campaign, as c(label = 'areas:<version>' or
+    # 'tracks:<version>') under two headings. Only campaigns with the same
+    # district boundary.
+    .campaign_starts <- function(cid, district_name) {
+      ch <- function(kind, s) as.list(setNames(vapply(s, function(x) paste0(kind, ':', x$version_id), ''), vapply(s, `[[`, '', 'label')))
+      out <- list('Saved boundaries' = ch('areas', db_boundary_starts(pool, cid, district_name)),
+                  'Where teams went' = ch('tracks', db_track_starts(pool, cid, district_name)))
+      out[lengths(out) > 0]
+    }
+
     .show_health_area_picker <- function(district_name) {
       cid <- campaign_id(); uname <- username_r() %||% ''
       current <- tryCatch(db_get_shared_version(pool, cid, district_name), error = function(e) NULL)
@@ -1072,6 +1099,7 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
         if (!is.null(current)) own_drafts <- own_drafts[own_drafts$version_id != current$version_id, , drop = FALSE]
       }
 
+      starts <- .campaign_starts(cid, district_name)
       dropdown_choices <- c(setNames('__blank__', 'Start blank'))
       if (!is.null(own_drafts) && nrow(own_drafts) > 0) {
         draft_choices <- setNames(
@@ -1104,6 +1132,16 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
           style = 'display:flex;gap:6px;',
           selectInput(ns('ha_pick_dropdown'), NULL, choices = dropdown_choices, width = '100%'),
           actionButton(ns('ha_pick_dropdown_go'), 'Go', class = 'btn btn-default')
+        ),
+        # Offered only for campaigns with the same district boundary
+        if (length(starts)) div(
+          style = 'border-top:1px solid #e2e8f0;margin-top:14px;padding-top:12px;',
+          div(style = 'font-size:12px;font-weight:600;color:#0f172a;margin-bottom:4px;', 'Or start from another campaign'),
+          div(style = 'font-size:11px;color:#64748b;margin-bottom:8px;',
+              'Starts a new draft with the scope and coordination sites of the campaign you choose, and either its published health areas or new ones drawn from where its teams worked.'),
+          div(style = 'display:flex;gap:6px;',
+              selectInput(ns('ha_pick_campaign'), NULL, choices = starts, width = '100%'),
+              actionButton(ns('ha_pick_campaign_go'), 'Start', class = 'btn btn-default'))
         )
       ))
     }
@@ -1133,6 +1171,20 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
         has_facilities  = isTRUE(current$has_facilities),
         ts              = Sys.time()
       ))
+      }, once = TRUE)
+    }, ignoreInit = TRUE)
+
+    observeEvent(input$ha_pick_campaign_go, {
+      dname <- picker_district(); req(!is.null(dname))
+      cid <- campaign_id(); uname <- username_r() %||% ''
+      # Checked again here: only a version this district can really start from
+      pick <- input$ha_pick_campaign; req(isTRUE(pick %in% unlist(.campaign_starts(cid, dname))))
+      areas <- startsWith(pick, 'areas:'); src <- as.integer(sub('.*:', '', pick))
+      .show_loading_modal(paste0('Loading ', dname, '...'))
+      session$onFlushed(function() {
+        new_id <- db_branch_version(pool, src, uname, cid, dname, with_areas = areas)
+        if (is.null(new_id)) { removeModal(); showNotification('Could not start a new draft.', type = 'error', duration = 6); return() }
+        ha_request(list(district_name = dname, version_id = new_id, has_boundaries = areas, has_facilities = TRUE, from_tracks = !areas, ts = Sys.time()))
       }, once = TRUE)
     }, ignoreInit = TRUE)
 
@@ -1172,6 +1224,8 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
           version_id     = picked_id,
           has_boundaries = !is.null(picked) && !is.null(picked$snap$saved_dfa_sf) && nrow(picked$snap$saved_dfa_sf) > 0,
           has_facilities = !is.null(picked) && isTRUE(picked$has_facilities),
+          # A draft started from an earlier campaign's tracks goes straight to the map
+          from_tracks    = isTRUE(db_version_track_source(pool, picked_id)$direct),
           ts             = Sys.time()
         ))
       }
@@ -1214,18 +1268,19 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
         div(
           style = 'display:flex;justify-content:space-between;align-items:center;padding:8px 4px;border-bottom:1px solid #f1f5f9;',
           div(style = 'font-size:13px;color:#0f172a;', han,
-             if (has_current) tags$span(style = 'color:#166534;font-size:11px;margin-left:6px;', '\u2713 published')),
+             if (has_current && team_on()) tags$span(style = 'color:#166534;font-size:11px;margin-left:6px;', '\u2713 published')),
           div(style = 'display:flex;gap:6px;',
               tags$button(class = 'btn btn-default btn-xs', type = 'button', icon('pen'), 'Rename',
                           title = 'Rename this health area (boundaries are not changed)',
                           onclick = pick_js('team_rename_ha', han)),
-              tags$button(class = 'btn btn-default btn-xs', type = 'button', 'Open',
+              if (team_on()) tags$button(class = 'btn btn-default btn-xs', type = 'button', 'Open',
                           onclick = pick_js('team_pick_ha', han)))
         )
       })
 
       showModal(modalDialog(
-        title = paste0('Team Areas \u2014 ', district_name, ': choose a health area'),
+        title = if (team_on()) paste0('Team Areas \u2014 ', district_name, ': choose a health area')
+                else paste0('Rename health areas \u2014 ', district_name),
         size = 'm', easyClose = TRUE, footer = modalButton('Cancel'),
         div(style = 'max-height:400px;overflow-y:auto;', rows)
       ))

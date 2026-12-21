@@ -25,6 +25,12 @@ Every district goes through the [Campaign Scope](campaign-scope) stage, between 
 - **Full district** — Campaign Scope starts with the whole district In Scope. If nothing needs excluding, the user can submit it as it is.
 - **Partial (paint scope)** — Campaign Scope starts from the campaign extent URL above, clipped to this district, where available, or the whole blank district otherwise — from there it's the campaign team that paints in/out the actual in-scope boundary by hand.
 
+### Team areas on or off
+
+Each campaign either includes team areas or doesn't. New campaigns leave them out unless **Include team areas** is ticked when the campaign is created, and the **Turn team areas on/off** button in the campaign table changes it later.
+
+When team areas are off, they are hidden from the campaign's pages, maps and exports, and a district is complete once its health areas are published. Health areas can be published again at any time. Existing team maps are kept. If team areas are turned back on, any team map whose health areas have been republished since is unpublished and kept as a draft.
+
 ### Carry forward
 
 When you assign a district to a campaign for the first time, if that district has a published health/team area map in some *other* campaign, you'll be offered the option to carry that work forward — bringing in the most recent published health area map (and any published team area maps) and marking them published in the new campaign too. Districts with nothing to carry forward from just start blank.

@@ -43,6 +43,9 @@ healthAreaMapServer <- function(id) {
       # separately-passed explicit id, matching how vertex_geojson above
       # is already wired.
       vertex_undo_count    = reactive(input$paint_assignments_vertex_undo_count),
+      painted              = reactive(input$paint_assignments_painted),           # cells, shortly after each stroke
+      autosave_choice      = reactive(input$paint_assignments_autosave_choice),   # 'continue' or 'discard' an earlier draft
+      refine_edit          = reactive(input$paint_assignments_refine_edit),   # map after a drag in Refine
       # Result payload from runCleanUpBoundaries()'s on-demand Shiny.
       # setInputValue call -- same derived-id convention as vertex_
       # geojson/vertex_undo_count above (${assignmentsInputId}_cleanup_

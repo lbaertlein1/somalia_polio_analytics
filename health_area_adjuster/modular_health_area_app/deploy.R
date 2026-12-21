@@ -8,7 +8,8 @@ all_files <- rsconnect::listBundleFiles(getwd())$contents
 rscignore <- c(
   "data/osm_inputs",
   "data/land_surface_cache",
-  "data/terra_temp"
+  "data/terra_temp",
+  "tests"   # test code and copies of campaign maps
 )
 
 exclude <- all_files[sapply(all_files, function(f) {

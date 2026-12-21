@@ -31,6 +31,9 @@ teamAreaControlsUI <- function(id) {
 
     tags$hr(style = 'margin: 6px 0;'),
 
+    # ── Starting map (how the first map is drawn) ─────────────────────────────
+    uiOutput(ns('starting_map_ui')),
+
     # ── Brush size ────────────────────────────────────────────────────────────
     div(
       style = paste0(
@@ -79,7 +82,9 @@ teamAreaControlsUI <- function(id) {
       style = 'margin-bottom:8px;',
       checkboxInput(ns('show_pop_raster'),     'Show WorldPop U5 Population', value = show_pop_default),
       checkboxInput(ns('show_friction_raster'), 'Show Friction Surface',       value = FALSE),
-      checkboxInput(ns('boundary_only'),        'Boundaries only',             value = boundary_only_default)
+      checkboxInput(ns('boundary_only'),        'Boundaries only',             value = boundary_only_default),
+      checkboxInput(ns('follow_streets'),       'Borders follow streets',      value = TRUE),
+      uiOutput(ns('river_ui'))
     ),
 
     # ── STEP 1: Painting / STEP 2: Refine Boundaries ─────────────────────
@@ -102,6 +107,13 @@ teamAreaControlsUI <- function(id) {
     tags$hr(style = 'margin: 6px 0;'),
 
     actionButton(
+      ns('renumber_btn'), 'Renumber Team Areas',
+      class = 'btn btn-default btn-sm', width = '100%', style = 'margin-bottom:6px;',
+      icon  = icon('arrow-down-1-9'),
+      title = 'Numbers the team areas again so that each number is next to the one before. Team areas you gave a name of their own keep it.'
+    ),
+
+    actionButton(
       ns('submit_btn'), 'Submit Team Areas',
       class = 'btn btn-primary btn-sm',
       width = '100%',
@@ -118,6 +130,18 @@ teamAreaControlsUI <- function(id) {
 teamAreaControlsServer <- function(id, campaign_id = reactive(NULL)) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns  # needed for renderUI blocks below, which construct namespaced input ids server-side
+
+    # Only where the Jubba or the Shabelle runs through the map
+    has_river <- reactiveVal(FALSE)
+    output$river_ui <- renderUI(if (has_river()) checkboxInput(ns('one_bank'), 'Keep areas on one side of the river', value = !isFALSE(isolate(input$one_bank))))
+
+    # "Starting map" box, filled in by the parent tab (helpers/track_drawing.R)
+    starting_map_rv <- reactiveVal(NULL)
+    output$starting_map_ui <- renderUI({
+      m <- starting_map_rv(); req(!is.null(m))
+      starting_map_ui(ns, m$source, method = m$method, from_tracks = isTRUE(m$from_tracks),
+                      show_prev = isTRUE(isolate(input$show_prev)), show_filled = isTRUE(isolate(input$show_filled)))
+    })
 
     # Admin-configured per campaign (Admin tab -> generation settings),
     # not a fixed app default -- see mod_health_area_controls.R's
@@ -209,11 +233,9 @@ teamAreaControlsServer <- function(id, campaign_id = reactive(NULL)) {
     # silently dropped client-side, so a reset can't rely on the raw
     # input value surviving).
     vertex_smoothness_val <- reactiveVal(2)
-    vertex_stiffness_val  <- reactiveVal(6)
-    vertex_snap_tolerance_val <- reactiveVal(20)
+    vertex_stiffness_val  <- reactiveVal(17)
     observeEvent(input$vertex_smoothness_ui, vertex_smoothness_val(input$vertex_smoothness_ui), ignoreInit = TRUE)
     observeEvent(input$vertex_stiffness_ui,  vertex_stiffness_val(input$vertex_stiffness_ui),  ignoreInit = TRUE)
-    observeEvent(input$vertex_snap_tolerance_ui, vertex_snap_tolerance_val(input$vertex_snap_tolerance_ui), ignoreInit = TRUE)
 
     output$refine_step_ui <- renderUI({
       req(vertex_mode_active())
@@ -228,11 +250,6 @@ teamAreaControlsServer <- function(id, campaign_id = reactive(NULL)) {
         sliderInput(ns('vertex_stiffness_ui'), NULL, min = 1, max = 20,
                     value = isolate(vertex_stiffness_val()),
                     step = 1, width = '100%', ticks = FALSE),
-        div(style = 'font-size:11px;color:#475569;', 'Snap tolerance',
-            title = 'How close two boundary points need to be before they merge into one, as a % of the current grid cell size. Lower this for small areas if fine detail (thin necks, close-together points) keeps getting merged away.'),
-        sliderInput(ns('vertex_snap_tolerance_ui'), NULL, min = 5, max = 50,
-                    value = isolate(vertex_snap_tolerance_val()),
-                    step = 5, width = '100%', ticks = FALSE, post = '%'),
         div(
           style = 'display:flex;gap:6px;margin-top:8px;',
           actionButton(ns('refine_undo_btn'), 'Undo',
@@ -266,8 +283,7 @@ teamAreaControlsServer <- function(id, campaign_id = reactive(NULL)) {
       updateCheckboxInput(session, 'boundary_only', value = boundary_only_default)
       vertex_mode_active(FALSE)
       vertex_smoothness_val(2)
-      vertex_stiffness_val(6)
-      vertex_snap_tolerance_val(20)
+      vertex_stiffness_val(17)
     }
 
     list(
@@ -279,16 +295,24 @@ teamAreaControlsServer <- function(id, campaign_id = reactive(NULL)) {
       paint_undo_click         = reactive(input$paint_undo_btn),
       save_click                = reactive(input$save_btn),
       submit_click               = reactive(input$submit_btn),
+      set_starting_map     = function(source, method = NULL, from_tracks = FALSE, always = FALSE) starting_map_rv(if (!is.null(source) || always) list(source = source, method = method, from_tracks = from_tracks)),
+      draw_method          = reactive(input$draw_method %||% 'travel'),
+      draw_again_click     = reactive(input$draw_again_btn),
+      show_prev            = reactive(isTRUE(input$show_prev)),
+      show_filled          = reactive(isTRUE(input$show_filled)),
       reset_click                 = reactive(input$reset_btn),
+      renumber_click              = reactive(input$renumber_btn),
       refine_boundaries_click = reactive(input$refine_boundaries_btn),
       save_refinements_click  = reactive(input$save_refinements_btn),
       refine_undo_click       = reactive(input$refine_undo_btn),
       refine_reset_click      = reactive(input$refine_reset_btn),
       cleanup_boundaries_click = reactive(input$cleanup_boundaries_btn),
       set_vertex_mode_ui      = set_vertex_mode_ui,
-      vertex_smoothness       = reactive(input$vertex_smoothness_ui),
-      vertex_stiffness        = reactive(input$vertex_stiffness_ui),
-      vertex_snap_tolerance   = reactive(input$vertex_snap_tolerance_ui),
+      vertex_smoothness       = vertex_smoothness_val,
+      vertex_stiffness        = vertex_stiffness_val,
+      follow_streets          = reactive(!isFALSE(input$follow_streets)),
+      one_bank                = reactive(!isFALSE(input$one_bank)),
+      has_river               = has_river,
       reset_controls          = reset_controls
     )
   })

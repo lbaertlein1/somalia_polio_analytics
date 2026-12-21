@@ -72,6 +72,11 @@ pop_palette <- colorRampPalette(c(
 # pattern.
 # =============================================================================
 source('helpers/app_helpers.R', local = TRUE)
+source('helpers/boundary_engine.R', local = TRUE)   # clean-up every saved boundary goes through
+source('helpers/rivers.R', local = TRUE)            # keeps areas on one bank of the Jubba and the Shabelle
+source('helpers/street_follow.R', local = TRUE)     # moves borders onto streets after generating and painting
+source('helpers/boundary_editor.R', local = TRUE)   # Save, Submit, Refine and drafts, shared by the three map tabs
+source('helpers/track_drawing.R', local = TRUE)     # draws areas from where teams went in an earlier campaign
 source('helpers/download_helpers_v2.R', local = TRUE)
 source('helpers/mod_db_v2.R', local = TRUE)
 source('helpers/subdivision_helpers.R', local = TRUE)

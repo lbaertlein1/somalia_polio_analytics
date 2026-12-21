@@ -319,7 +319,8 @@ main_app_server <- function(input, output, session, auth) {
     health_area_locked_to_current(already_mapped)
     campaign_scope_locked_to_current(isTRUE(req_ev$has_facilities))
     updateTabsetPanel(session, 'main_tabs',
-                      selected = if (already_mapped) 'tab_health_area_mapping' else 'tab_orientation')
+                      # started from an earlier campaign's scope and sites: straight to the map
+                      selected = if (already_mapped || isTRUE(req_ev$from_tracks)) 'tab_health_area_mapping' else 'tab_orientation')
   }, ignoreInit = TRUE)
 
   # ── Team Areas drill-down request -> silently activate the health-area
@@ -329,7 +330,7 @@ main_app_server <- function(input, output, session, auth) {
   # the user actually chose, route directly to Team Areas.
   observeEvent(intro$activate_team_area_request(), {
     req_ev <- intro$activate_team_area_request()
-    req(!is.null(req_ev))
+    req(!is.null(req_ev), db_campaign_has_team_areas(pool, intro$campaign_id()))
     active_district(req_ev$district_name)
     active_campaign_id(intro$campaign_id())
     active_team_health_area(req_ev$health_area_name)
@@ -408,6 +409,12 @@ main_app_server <- function(input, output, session, auth) {
     campaign_id        = active_campaign_id
   )
 
+  # Drafts of unsubmitted map work are kept per person, map and version
+  draft_key <- function(kind, version_r) reactive({
+    id <- version_r(); u <- auth$username
+    if (length(id) != 1 || is.na(id) || length(u) != 1 || !nzchar(u)) NULL else list(kind = kind, version_id = id, username = u)
+  })
+
   # ===========================================================================
   # Campaign Scope tab -- district_sf_r is full_district_sf, NOT
   # planning_area_sf (see mod_campaign_scope_tab.R's own comment on this):
@@ -425,7 +432,8 @@ main_app_server <- function(input, output, session, auth) {
     idp_sf_r              = idp_context_rv,
     submit_stage_fn       = function(stage, data) health_area_session$submit_stage(stage, data),
     restore_r             = health_area_session$restore_snapshot,
-    mapping_scope_r       = active_mapping_scope
+    mapping_scope_r       = active_mapping_scope,
+    draft_key_r           = draft_key('scope', health_area_session$version_id)
   )
 
   # In-scope population pair -- list(scope_target_pop, scope_worldpop_pop)
@@ -506,6 +514,7 @@ main_app_server <- function(input, output, session, auth) {
     planning_area_sf_r       = planning_area_sf,
     submit_stage_fn          = function(stage, data) health_area_session$submit_stage(stage, data),
     restore_r                = health_area_session$restore_snapshot,
+    version_id_r             = health_area_session$version_id,
     campaign_id              = active_campaign_id,
     pop_scale_r              = pop_scale_r,
     scope_pop_r              = scope_pop_r,
@@ -513,7 +522,8 @@ main_app_server <- function(input, output, session, auth) {
     set_team_targets_fn      = function(team_targets) health_area_session$set_team_targets(team_targets),
     make_current_fn          = function(actor_role) health_area_session$make_current(actor_role = actor_role),
     is_locked_for_publish_r  = health_area_session$is_locked_for_publish,
-    actor_role_r             = actor_role_r
+    actor_role_r             = actor_role_r,
+    draft_key_r              = draft_key('areas', health_area_session$version_id)
   )
 
   # ===========================================================================
@@ -564,7 +574,8 @@ main_app_server <- function(input, output, session, auth) {
     set_team_field_pop_overrides_fn = function(overrides) team_area_session$set_team_field_pop_overrides(overrides),
     restore_r         = team_area_session$restore_snapshot,
     make_current_fn   = function() team_area_session$make_current(),
-    is_stale_r        = team_area_session$is_stale
+    is_stale_r        = team_area_session$is_stale,
+    draft_key_r       = draft_key('teams', team_area_session$team_version_id)
   )
 
   # microplan tab removed entirely — no server call for it.
@@ -644,6 +655,19 @@ main_app_server <- function(input, output, session, auth) {
       list(value = value, enabled = isTRUE(enabled), title = title)
     )
   }
+
+  # Team Areas tab: hidden when the campaign has team areas off (re-read on
+  # every tab change, so an admin's switch is picked up).
+  observe({
+    input$main_tabs
+    on <- db_campaign_has_team_areas(pool, intro$campaign_id())
+    shinyjs::toggle(selector = "#header-tabs [data-tab='tab_team_area_mapping']", condition = on)
+    if (!on && isTRUE(isolate(team_area_session$active()))) {
+      team_area_session$deactivate()
+      if (identical(isolate(input$main_tabs), 'tab_team_area_mapping'))
+        updateTabsetPanel(session, 'main_tabs', selected = 'tab_intro')
+    }
+  })
 
   observe({
     ready  <- isTRUE(district_ready())

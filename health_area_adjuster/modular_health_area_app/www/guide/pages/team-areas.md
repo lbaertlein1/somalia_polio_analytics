@@ -34,13 +34,13 @@ Same tools as [Health Areas](health-areas). Select a team from the table on the 
 
 <div class="mechanics-box">
 <span class="mechanics-label">Mapping mechanics</span>
-<p>Select a team from the table, size the brush, and drag on the map to paint a rough shape. Then use the Smoothness/Stiffness/Snap tolerance sliders, Clean Up Boundaries, or drag individual vertices to refine it. See <a href="mapping-mechanics">Mapping Mechanics</a> for the full walkthrough, with screenshots of both steps.</p>
+<p>Select a team from the table, size the brush, and drag on the map to paint a rough shape. Then use the Smoothness/Stiffness sliders, Clean Up Boundaries, or drag individual vertices to refine it. See <a href="mapping-mechanics">Mapping Mechanics</a> for the full walkthrough, with screenshots of both steps.</p>
 </div>
 
 ![The Team Areas map for Hiran Regional Hospital, with Team 1, Team 2, and Team 3 already painted, Team 3 selected and highlighted yellow, and the Legend & Population table showing each team's WorldPop U5 population](images/team-areas-painting.png)
 <p class="img-caption">Selecting a team's row (Team 3, highlighted) shows its painted area on the map — same interaction as health area painting.</p>
 
-**Renaming a team** — click a team's name directly in the table to rename it, the same way facilities are renamed on the [Facilities](facilities) tab.
+**Numbers and names** — team areas are called Team area 1, Team area 2 and so on, numbered so that each one is next to the one before where the map allows it. Click a name in the table to change it. Typing just a number is enough: 5 means Team area 5. If that number is already used, the two team areas swap. After changing the map, click **Renumber Team Areas** to number them again; team areas you gave a name of their own keep it.
 
 ![The same team map with "Team 3" renamed to "Shabelle PHU Team" — the renamed team's row is highlighted yellow in the table and its area is still shown yellow on the map](images/team-areas-renamed.png)
 <p class="img-caption">Team 3 renamed to "Shabelle PHU Team" — renaming doesn't change which cells belong to the team, just its label.</p>
@@ -64,3 +64,7 @@ After that, you're asked whether to publish this version as the health area's ac
 - **Not now** — the submission is still saved as a draft you (or someone else) can pick up later from the version picker, but it doesn't become the active team map yet.
 
 Each health area has its own independent team-area version history, separate from every other health area in the district.
+
+## Drawing from where teams went
+
+The team planning window also offers the tracks of earlier campaigns, if the district boundary hasn't changed and the number of team areas is the number of teams that worked in the health area. Each team area keeps its team's number from that campaign. Where several teams worked in the same places and none clearly led, the app says so, and travel and population may give a better starting map. **Draw Again** opens the window again; the new team areas replace the ones on screen, with their names and Field Target U5.

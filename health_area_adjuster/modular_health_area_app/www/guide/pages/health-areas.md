@@ -24,7 +24,7 @@ Painting and refining use the same brush, sliders, and vertex tools as every oth
 
 <div class="mechanics-box">
 <span class="mechanics-label">Mapping mechanics</span>
-<p>Select a health area (or Inaccessible/Unpopulated) from the table, size the brush, and drag on the map to paint a rough shape. Then use the Smoothness/Stiffness/Snap tolerance sliders, Clean Up Boundaries, or drag individual vertices to refine it. See <a href="mapping-mechanics">Mapping Mechanics</a> for the full walkthrough, with screenshots of both steps.</p>
+<p>Select a health area (or Inaccessible/Unpopulated) from the table, size the brush, and drag on the map to paint a rough shape. Then use the Smoothness/Stiffness sliders, Clean Up Boundaries, or drag individual vertices to refine it. See <a href="mapping-mechanics">Mapping Mechanics</a> for the full walkthrough, with screenshots of both steps.</p>
 </div>
 
 ### Marking Inaccessible and Unpopulated areas
@@ -77,5 +77,21 @@ These appear on the map for reference while you paint — none of them are thing
 - **Subdivision** (purple dashed line) — existing administrative subdivision boundaries, where available.
 - **Settlement Extent** (teal dashed line) — the built-up area boundary, where available.
 - **Show Friction Surface** — an optional overlay of the terrain/travel-conditions surface (roads, rivers, slope, land cover) used when generating starting boundaries.
+- **Keep areas on one side of the river** — shown where the Jubba or the Shabelle runs through the map. See [Mapping Mechanics](mapping-mechanics).
 - **Show WorldPop U5 Population** — an optional shaded layer showing estimated under-5 population density.
 - **Boundaries only** — a display option to show outlines without the filled color, for a clearer view while painting.
+
+## Starting from another campaign's boundaries
+
+If another campaign has published health areas for the district, and the district boundary is the same, the window that opens when you choose a district offers **Or start from another campaign**. Under **Saved boundaries**, choose the campaign and click **Start**. This makes a new draft with that campaign's scope, coordination sites, health areas and field figures, ready to adjust. The other campaign's map is not changed. Its team areas are not copied.
+
+## Drawing from where teams went
+
+If an earlier campaign has team tracks for the district, and the district boundary hasn't changed since, the window that opens when you choose a district offers **Or start from another campaign**. Under **Where teams went**, choose the campaign and click **Start**. This makes a new draft with that campaign's scope and coordination sites, and draws the health areas from where its teams worked:
+
+- A place goes to the health area whose teams clearly led there.
+- Travel and population fill in the rest, as in any other new map.
+- Every health area is one connected piece with its coordination site inside.
+- If you change the coordination sites afterwards, a new site gets its area from travel and population, and the tracks of a removed site are ignored.
+
+Under **Starting map** you can show the boundaries of that campaign and the places the tracks did not decide, or choose a method and click **Draw Again**. Drawing again replaces the map on screen; nothing in the database changes until you submit.

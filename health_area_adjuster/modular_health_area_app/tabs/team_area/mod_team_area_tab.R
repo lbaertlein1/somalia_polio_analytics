@@ -40,7 +40,7 @@ teamAreaTabUI <- function(id) {
     column(width = 3,
            div(style = 'overflow-y: auto; height: calc(100vh - 120px);',
                uiOutput(ns('team_field_summary')),
-               healthAreaPopulationUI(ns('population'), name_col_label = "Team Name", allow_rename = TRUE)))
+               healthAreaPopulationUI(ns('population'), name_col_label = "Team Area", allow_rename = TRUE)))
   )
 }
 
@@ -80,6 +80,8 @@ teamAreaTabServer <- function(
     # stale is to say that plainly and send the user back to the
     # overview, not to offer a fix it can't actually perform itself.
     make_current_fn   = NULL,
+    # list(kind, version_id, username) the drafts are stored under; NULL = none
+    draft_key_r       = reactive(NULL),
     is_stale_r        = reactive(FALSE),
     # Context-only overlays, shown on every map -- see server.R's
     # settlement_extents_rv / idp_context_rv. Team Areas has no
@@ -164,7 +166,6 @@ teamAreaTabServer <- function(
     # (team_auto_grid_spec below), or the standard grid if nothing qualifies.
     team_grid_fixed_rv <- reactiveVal(list(fixed = FALSE, spec = NULL))
 
-    pending_action  <- reactiveVal(NULL)
     in_vertex_mode  <- reactiveVal(FALSE)
 
     send_paint_message <- function(type, payload = list()) {
@@ -194,30 +195,51 @@ teamAreaTabServer <- function(
         showNotification(sprintf('"%s" is a reserved name.', new_name), type = "warning", duration = 4)
         return(FALSE)
       }
-      if (new_name %in% setdiff(rv$team_names, old_name)) {
-        showNotification(sprintf('A team named "%s" already exists.', new_name), type = "error", duration = 4)
-        return(FALSE)
+      new_name <- team_area_name(new_name)   # "5" means "Team area 5"
+      if (identical(new_name, old_name)) return(FALSE)
+      # A name already in use: the two team areas swap names
+      map <- stats::setNames(new_name, old_name)
+      if (new_name %in% rv$team_names) {
+        map <- c(map, stats::setNames(old_name, new_name))
+        showNotification(sprintf('"%s" and "%s" swapped names.', old_name, new_name), type = 'message', duration = 4)
       }
-
-      rv$team_names <- normalize_dfa_names_team(
-        ifelse(rv$team_names == old_name, new_name, rv$team_names)
-      )
-      if (!is.null(rv$current_assignments)) {
-        rv$current_assignments[rv$current_assignments == old_name] <- new_name
-      }
-      # The team's ID and its Field Target U5 follow it to the new name --
-      # the field figure used to be left under the old name and dropped.
-      if (!is.null(rv$team_ids[[old_name]])) {
-        ids <- rv$team_ids; ids[[new_name]] <- ids[[old_name]]; ids[[old_name]] <- NULL; rv$team_ids <- ids
-      }
-      if (!is.null(rv$team_field_pop_overrides[[old_name]])) {
-        ov <- rv$team_field_pop_overrides; ov[[new_name]] <- ov[[old_name]]; ov[[old_name]] <- NULL; rv$team_field_pop_overrides <- ov
-      }
-      send_paint_message("paint_rename_area", list(oldName = old_name, newName = new_name))
-      recompute_population_table(rv$current_assignments)
-      if (identical(active_team_rv(), old_name)) active_team_rv(new_name)
+      .apply_team_names(map)
       TRUE
     }
+
+    # Renames team areas (c(old = new), all at once, so names can be swapped).
+    # Everything kept by name -- outline, cells, IDs, Field Target U5 -- goes
+    # with the area to its new name.
+    .apply_team_names <- function(map) {
+      map <- map[names(map) != map]; if (!length(map)) return(invisible(NULL))
+      new <- function(x) { x0 <- as.character(x); i <- match(x0, names(map)); out <- ifelse(is.na(i), x0, unname(map)[i]); names(out) <- names(x); out }
+      new_list <- function(l) { if (length(l)) names(l) <- unname(new(names(l))); l }
+      new_sf <- function(s) { if (!is.null(s)) s$dfa_name <- unname(new(s$dfa_name)); s }
+      active <- active_team_rv()
+      rv$team_names <- sort_team_areas(normalize_dfa_names_team(unname(new(rv$team_names))))
+      if (!is.null(rv$current_assignments)) rv$current_assignments <- new(rv$current_assignments)
+      if (!is.null(rv$initial_assignments)) rv$initial_assignments <- new(rv$initial_assignments)
+      rv$saved_team_sf    <- new_sf(rv$saved_team_sf)
+      rv$smoothed_team_sf <- new_sf(rv$smoothed_team_sf)
+      editor$renamed(map)
+      rv$team_ids <- new_list(rv$team_ids)
+      rv$team_field_pop_overrides <- new_list(rv$team_field_pop_overrides)
+      rv$seed_points <- lapply(rv$seed_points, function(p) { if (!is.null(p$dfa_name)) p$dfa_name <- unname(new(p$dfa_name)); p })
+      send_paint_message('paint_rename_areas', list(from = as.list(names(map)), to = as.list(unname(map))))
+      if (!is.null(active) && active %in% names(map)) active_team_rv(unname(map[[active]]))
+      recompute_population_table(rv$current_assignments)
+    }
+
+    observeEvent(controls$renumber_click(), {
+      req(tab_active(), !isTRUE(in_vertex_mode()), !is.null(rv$grid_sf), !is.null(rv$current_assignments))
+      shapes <- tryCatch(build_saved_dfa_sf(grid_sf = rv$grid_sf, assignments = rv$current_assignments, district_sf = rv$district_sf), error = function(e) NULL)
+      req(!is.null(shapes), nrow(shapes) > 0)
+      map <- tryCatch(number_team_areas(shapes), error = function(e) { cat('[renumber] failed:', conditionMessage(e), '\n'); NULL })
+      if (is.null(map)) { showNotification('The team areas could not be renumbered.', type = 'error', duration = 6); return() }
+      n <- sum(names(map) != map)
+      .apply_team_names(map)
+      showNotification(if (n) sprintf('%d team area%s renumbered. Submit to keep the new numbers.', n, if (n == 1) '' else 's') else 'The numbers already run from neighbour to neighbour.', type = 'message', duration = 5)
+    }, ignoreInit = TRUE)
 
     healthAreaPopulationServer(
       'population',
@@ -226,7 +248,7 @@ teamAreaTabServer <- function(
       show_friction_raster = controls$show_friction_raster,
       pop_table            = reactive(rv$pop_table),
       in_vertex_mode       = in_vertex_mode,
-      name_col_label       = "Team Name",
+      name_col_label       = "Team Area",
       allow_rename         = TRUE,
       on_rename            = .on_team_rename,
       # NOT "WorldPop U5 Population" (the default) -- these values are
@@ -662,10 +684,61 @@ teamAreaTabServer <- function(
     local_teams_override <- reactiveVal(NULL)
     modal_confirmed       <- reactiveVal(FALSE)
 
-    .show_team_planning_modal <- function() {
-      local_pop_override(NULL)
-      local_teams_override(NULL)
-      modal_confirmed(FALSE)
+    # ── How the starting map is drawn (helpers/track_drawing.R) ──────────────
+    # 'travel', or 'c<campaign_id>' for where that campaign's teams went, chosen
+    # in the planning window. From tracks, each team area keeps its team's number.
+    draw_rv <- reactiveVal(list(method = 'travel', id = 0L))
+    redrawing <- reactiveVal(FALSE)
+    track_sources <- reactive({ req(district(), campaign_id()); db_track_starts(pool, campaign_id(), district()) })
+    # Each campaign's tracks inside this health area, from its own teams
+    ha_tracks <- reactive({
+      ha <- selected_health_area_sf(); req(!is.null(ha), nzchar(health_area_name() %||% '')); src <- track_sources()
+      stats::setNames(lapply(src, function(s) tryCatch(team_tracks(db_get_tracks(pool, s$campaign_id, s$district_name, health_area_name()), health_area_name(), ha),
+                                                       error = function(e) { cat('[tracks] team tracks failed:', conditionMessage(e), '\n'); NULL })),
+                      vapply(src, `[[`, '', 'method'))
+    })
+    # Why a campaign's tracks can't be used for this many teams (NULL: they can)
+    .tracks_problem <- function(s, n_teams) {
+      t <- ha_tracks()[[s$method]]; if (is.null(t)) return(sprintf('%s: no team tracks in this health area.', s$label))
+      n <- length(unique(t$team_no))
+      if (!isTRUE(as.integer(n_teams) == n)) sprintf('%s: %d team%s worked here, so its tracks can only be used for %d team area%s.', s$label, n, if (n == 1) '' else 's', n, if (n == 1) '' else 's')
+    }
+    output$modal_method_ui <- renderUI({
+      src <- track_sources(); if (!length(src)) return(NULL)
+      why <- lapply(src, .tracks_problem, n_teams = input$modal_teams_ui %||% 0); ok <- src[vapply(why, is.null, TRUE)]
+      ch <- track_method_choices(ok); was <- isolate(input$modal_method) %||% draw_rv()$method
+      tagList(
+        radioButtons(session$ns('modal_method'), 'Draw the starting map from', choices = ch, selected = if (was %in% ch) was else 'travel', width = '100%'),
+        lapply(unlist(why), function(w) div(style = 'font-size:11px;color:#94a3b8;margin-bottom:4px;', w)))
+    })
+    observeEvent(health_area_name(), { draw_rv(list(method = 'travel', id = 0L)); redrawing(FALSE); rv$from_tracks <- NULL }, ignoreInit = TRUE, priority = 10)
+    observe({ req(tab_active(), nzchar(health_area_name() %||% '')); controls$set_starting_map(track_sources()[1][[1]], NULL, !is.null(rv$from_tracks), always = TRUE) })
+    observeEvent(controls$draw_again_click(), {
+      req(tab_active(), !is.null(rv$grid_sf))
+      if (isTRUE(in_vertex_mode())) { showNotification('Click Back to Painting first.', type = 'message', duration = 4); return() }
+      .show_team_planning_modal(redraw = TRUE)
+    }, ignoreInit = TRUE)
+    previous_teams <- reactive({
+      src <- track_sources(); if (!length(src)) return(NULL)
+      v <- db_get_current_team_area_version(pool, src[[1]]$campaign_id, src[[1]]$district_name, health_area_name())$snap; v$smoothed_team_sf %||% v$saved_team_sf
+    })
+    observe({
+      req(tab_active(), isTRUE(scene_load_confirmed()))
+      prev <- if (controls$show_prev()) previous_teams()
+      fill <- if (controls$show_filled() && !is.null(rv$from_tracks)) filled_places(isolate(rv$grid_sf), rv$from_tracks)
+      if (controls$show_prev() && is.null(prev)) showNotification('No published team areas from that campaign for this health area.', type = 'message', duration = 5)
+      send_paint_message('paint_set_reference', list(previous = if (!is.null(prev)) as_geojson_text(prev), filled = if (!is.null(fill)) as_geojson_text(fill)))
+    })
+
+    # redraw = TRUE: Draw Again on a map that is already open. Nothing changes
+    # until Continue, so it can be cancelled.
+    .show_team_planning_modal <- function(redraw = FALSE) {
+      redrawing(redraw)
+      if (!redraw) {
+        local_pop_override(NULL)
+        local_teams_override(NULL)
+        modal_confirmed(FALSE)
+      }
       # isolate()d: these read the PRE-override computed values (local
       # overrides were just cleared above) to prefill the modal with
       # what generation would otherwise use, not create a reactive
@@ -729,7 +802,8 @@ teamAreaTabServer <- function(
       recommended_teams <- isolate(tryCatch(compute_n_teams(pop_default, campaign_id = campaign_id()), error = function(e) NA_integer_))
       showModal(modalDialog(
         title = sprintf('Team planning for %s', health_area_name()),
-        p('Confirm or adjust the population estimate and number of teams for this health area before the team map is generated.'),
+        p(if (redraw) 'This replaces the team areas on screen, with their names and Field Target U5. Nothing in the database changes until you submit.'
+          else 'Confirm or adjust the population estimate and number of teams for this health area before the team map is generated.'),
         div(style = 'font-size:11px;color:#64748b;margin-bottom:4px;',
             # Scaled WorldPop U5 shown next to WorldPop U5 when the district
             # has an In-Scope Field U5 -- it's what the population below
@@ -763,7 +837,8 @@ teamAreaTabServer <- function(
                     value = teams_default, min = 1, step = 1),
         div(style = 'font-size:10px;color:#94a3b8;margin-bottom:4px;',
             'Defaults to field requested if set, otherwise the recommendation above.'),
-        footer = actionButton(session$ns('modal_confirm_btn'), 'Continue', class = 'btn-primary'),
+        if (redraw || (!isTRUE(isolate(restore_applied())) && is.null(isolate(pending_restore())))) uiOutput(session$ns('modal_method_ui')),
+        footer = tagList(if (redraw) modalButton('Cancel'), actionButton(session$ns('modal_confirm_btn'), if (redraw) 'Draw Again' else 'Continue', class = 'btn-primary')),
         easyClose = FALSE
       ))
     }
@@ -822,12 +897,27 @@ teamAreaTabServer <- function(
     observeEvent(input$modal_confirm_btn, {
       local_pop_override(input$modal_pop_ui)
       local_teams_override(input$modal_teams_ui)
+      # Checked again here: the team count may have changed since it was offered
+      ok <- Filter(function(s) identical(s$method, input$modal_method) && is.null(.tracks_problem(s, input$modal_teams_ui)), track_sources())
+      redraw <- isTRUE(redrawing())
+      if (redraw) {
+        # A new layout: the old areas' IDs and Field Target U5 don't carry over
+        redrawing(FALSE); pending_restore(NULL); restore_applied(FALSE); last_scene_key(NULL)
+        team_grid_fixed_rv(list(fixed = FALSE, spec = NULL))
+        rv$team_ids <- list(); rv$team_field_pop_overrides <- list()
+      }
+      draw_rv(list(method = if (length(ok)) ok[[1]]$method else 'travel', id = draw_rv()$id + redraw))
       modal_confirmed(TRUE)
       removeModal()
     })
 
     team_seed_sf <- reactive({
       req(selected_health_area_sf(), n_teams_r(), isTRUE(modal_confirmed()))
+      # From tracks: each team starts at its busiest spot
+      if (!identical(draw_rv()$method, 'travel')) {
+        t <- ha_tracks()[[draw_rv()$method]]; s <- if (!is.null(t)) tryCatch(track_team_seeds(t[order(t$team_no), ], selected_health_area_sf()), error = function(e) NULL)
+        if (!is.null(s) && nrow(s) == n_teams_r()) return(s)
+      }
       compute_team_area_seeds(
         health_area_sf = selected_health_area_sf(),
         u5_rast        = u5_rast,
@@ -897,6 +987,10 @@ teamAreaTabServer <- function(
       if (isTRUE(m$fixed)) m$spec else team_auto_grid_spec()
     })
 
+    # The Jubba or Shabelle inside the health area, or NULL (helpers/rivers.R)
+    river_r <- reactive(tryCatch(river_for(selected_health_area_sf()), error = function(e) NULL))
+    observe({ req(tab_active()); controls$has_river(!is.null(river_r())) })
+
     team_scene_mod <- initialHealthAreaGenerationServer(
       'team_scene',
       progress_message      = 'Generating team area boundaries...',
@@ -915,6 +1009,7 @@ teamAreaTabServer <- function(
       subdivision_lines_sf  = reactive(tryCatch(primary_lines_for_area(selected_health_area_sf()),
                                                 error = function(e) NULL)),
       subdivision_boundary_penalty = 0.99,
+      river                 = reactive(if (isTRUE(isolate(controls$one_bank()))) river_r()),
       u5_rast               = u5_rast,
       # Without this, scene() computes (grid build, friction extraction,
       # BFS propagation, team seed placement) the moment anything reads
@@ -923,7 +1018,8 @@ teamAreaTabServer <- function(
       # team-seed-placement crash could surface while still on the
       # Health Area page: this scene was generating silently in the
       # background before the user ever visited Team Areas.
-      active                = tab_active
+      active                = tab_active,
+      tracks                = reactive(if (!identical(draw_rv()$method, 'travel')) ha_tracks()[[draw_rv()$method]])
     )
 
     scene_ever_sent <- reactiveVal(FALSE)
@@ -936,23 +1032,7 @@ teamAreaTabServer <- function(
       scene_ever_sent(TRUE)
       scene_load_confirmed(FALSE)
 
-      # Unconditionally force the JS side back to paint mode before every
-      # scene (re)load, regardless of what in_vertex_mode() currently
-      # thinks. Belt-and-suspenders against the JS side ever getting
-      # stuck in vertex mode with no reactive reflecting it -- e.g. if
-      # the silent auto-conversion during Save/Submit enters vertex mode
-      # (deliberately without setting in_vertex_mode(), to avoid UI
-      # flicker) and its own exit step fails to fire for any reason, nothing
-      # else would ever notice or correct the desync. paint_exit_vertex_mode
-      # is a safe no-op if already in paint mode -- exitVertexMode() only
-      # rasterizes if a vertex engine actually exists, and its layer-restore
-      # loop is empty if nothing was ever hidden.
-      rv$exit_after_refine_save <- FALSE   # a new scene drops any pending Back to Painting
-      send_paint_message("paint_exit_vertex_mode")
-      if (isTRUE(in_vertex_mode())) {
-        in_vertex_mode(FALSE)
-        controls$set_vertex_mode_ui(FALSE)
-      }
+      outline_current <- editor$scene_start()
 
       init_named <- setNames(as.list(rv$current_assignments), as.character(rv$grid_sf$cell_id))
       saved_sf <- rv$saved_team_sf
@@ -1002,7 +1082,9 @@ teamAreaTabServer <- function(
         landmarkPoints     = landmark_pts,
         settlementExtentsGeojson = settlement_extents_geojson,
         idpPoints          = idp_pts,
-        savedGeojson       = saved_geojson_text
+        savedGeojson       = saved_geojson_text,
+        savedRefined       = outline_current,
+        savedOlder         = !outline_current && !is.null(rv$saved_team_sf)
       ))
     }
 
@@ -1057,7 +1139,7 @@ teamAreaTabServer <- function(
       # -- so it was never touched when switching to a different health
       # area, and recompute_population_table() would keep applying it.
       # Team names are often generic across different health areas
-      # ("Team 1", "Team 2"), so a leftover override from a PREVIOUS
+      # ("Team area 1", "Team area 2"), so a leftover override from a PREVIOUS
       # health area's session could silently match a same-named team in
       # a NEW health area and get applied there, producing a wrong
       # "Health Area Total" that looked like it was "carried over" --
@@ -1081,6 +1163,7 @@ teamAreaTabServer <- function(
 
     .apply_restore <- function(snap) {
       if (is.null(snap$current_team_assignments) || is.null(rv$grid_sf)) return(invisible(NULL))
+      rv$from_tracks <- NULL   # a saved map: how it was first drawn isn't stored
       ids <- as.character(rv$grid_sf$cell_id)
       by_id <- vapply(ids, function(id) {
         val <- snap$current_team_assignments[[id]]
@@ -1110,6 +1193,9 @@ teamAreaTabServer <- function(
       rv$saved_team_sf    <- snap$saved_team_sf
       rv$team_names        <- snap$team_names %||% rv$team_names
       rv$smoothed_team_sf     <- snap$smoothed_team_sf
+      if (!is.null(snap$smoothed_team_sf)) rv$saved_team_sf <- snap$smoothed_team_sf
+      rv$smoothed_team_sf <- rv$saved_team_sf
+      editor$opened()
       rv$team_field_pop_overrides <- snap$team_field_pop_overrides %||% list()
       rv$team_ids <- snap$team_ids %||% list()
       restore_applied(TRUE)
@@ -1148,6 +1234,7 @@ teamAreaTabServer <- function(
     # everything else in its handler body, just via observe() instead,
     # since that's the pattern confirmed to work.
     observe({
+      draw <- draw_rv()   # Draw Again with the same choices gives the same scene
       scene_trigger <- team_scene_mod$scene()
       isolate({
       req(nzchar(health_area_name() %||% ''))
@@ -1162,7 +1249,7 @@ teamAreaTabServer <- function(
       sc <- scene_trigger
       req(!is.null(sc))
 
-      new_key <- paste0(health_area_name(), '|', n_teams_r(), '|', grid_spec_sig(sc$grid_spec))
+      new_key <- paste0(health_area_name(), '|', n_teams_r(), '|', grid_spec_sig(sc$grid_spec), '|', draw$method, draw$id)
       if (identical(last_scene_key(), new_key)) return()
       last_scene_key(new_key)
 
@@ -1174,7 +1261,7 @@ teamAreaTabServer <- function(
       rv$edge_list                <- sc$edge_list
       rv$friction_path              <- sc$friction_path
       rv$seed_points                  <- sc$seed_points_list
-      rv$team_names                     <- normalize_dfa_names_team(unique(as.character(sc$initial_assignments)))
+      rv$team_names                     <- normalize_dfa_names_team(sort_team_areas(unique(as.character(sc$initial_assignments))))
       # Teams are listed from the cells they actually got, so a team that
       # ended up with no territory would otherwise just be missing. That
       # shouldn't happen any more (propagate_assignments() keeps each seed
@@ -1188,6 +1275,14 @@ teamAreaTabServer <- function(
       rv$current_assignments               <- sc$initial_assignments
       rv$saved_team_sf                       <- NULL
       rv$smoothed_team_sf                      <- NULL
+      editor$opened()
+      rv$tidy_on_load  <- TRUE   # new team areas: tidy once the map has them
+      rv$from_tracks   <- sc$from_tracks
+      if (!identical(draw$method, 'travel')) {
+        if (is.null(sc$from_tracks)) showNotification('The team tracks could not be used. This map is drawn from travel and population.', type = 'warning', duration = 10)
+        # A team's start is where it worked most, so there is no far-away site to report
+        for (msg in track_draw_note(sc$clear_share, NULL, 'team area')) showNotification(msg, type = 'warning', duration = 15)
+      }
 
       pr <- pending_restore()
       if (!is.null(pr)) { .apply_restore(pr); pending_restore(NULL) }
@@ -1220,6 +1315,11 @@ teamAreaTabServer <- function(
     observeEvent(map_mod$map_ready(), {
       if (tab_active()) send_paint_message('hide_loading')
       scene_load_confirmed(TRUE)
+      if (tab_active() && isTRUE(rv$tidy_on_load) && isTRUE(scene_ever_sent())) {
+        rv$tidy_on_load <- FALSE
+        if (is.null(rv$saved_team_sf)) editor$auto_tidy()
+      }
+      if (tab_active()) editor$scene_loaded()
       if (tab_active() && !is.null(rv$grid_sf) && !isTRUE(scene_ever_sent())) send_current_scene()
     }, ignoreInit = TRUE)
 
@@ -1305,277 +1405,76 @@ teamAreaTabServer <- function(
                          list(show = controls$show_friction_raster(), geojson = geojson))
     }, ignoreInit = TRUE)
 
-    observeEvent(controls$paint_undo_click(), {
-      req(tab_active(), !isTRUE(in_vertex_mode())); send_paint_message('paint_undo')
-      pending_action('refresh'); send_paint_message('paint_request_assignments')
-    }, ignoreInit = TRUE)
-
     observeEvent(active_team_rv(), {
       req(tab_active(), !is.null(rv$current_assignments))
       send_paint_message('paint_set_colors', list(colors = as.list(current_fill_colors()), activeDfa = active_team_rv()))
-      pending_action('capture'); send_paint_message('paint_request_assignments')
+      editor$refresh()
     }, ignoreInit = TRUE)
 
-    observeEvent(controls$reset_click(), {
-      req(tab_active(), !isTRUE(in_vertex_mode()), !is.null(rv$initial_assignments))
-      rv$current_assignments <- rv$initial_assignments
-      rv$saved_team_sf       <- NULL
-      send_paint_message('paint_reset')
-      send_paint_message('paint_set_colors', list(colors = as.list(current_fill_colors()), activeDfa = active_team_rv()))
-      recompute_population_table(rv$initial_assignments)
-    }, ignoreInit = TRUE)
-
-    observeEvent(controls$save_click(), {
-      req(tab_active(), !isTRUE(in_vertex_mode())); pending_action('save'); send_paint_message('paint_request_assignments')
-    }, ignoreInit = TRUE)
-
-    observeEvent(controls$submit_click(), {
-      req(tab_active())
-      pending_action('submit'); send_paint_message('paint_request_assignments')
-    }, ignoreInit = TRUE)
-
-    # ── Refine boundaries (vertex editing) ──────────────────────────────
-    observeEvent(controls$refine_boundaries_click(), {
-      req(tab_active())
-      if (isTRUE(in_vertex_mode())) {
-        # Back to Painting saves the refinements first (same as Save
-        # Refinements), then leaves vertex mode once the saved boundary
-        # comes back -- see exit_after_refine_save in the vertex_geojson
-        # observer. Leaving straight away cut the save off mid-way.
-        # Clicked again while that save is still pending (e.g. the browser
-        # never answered): leave vertex mode now rather than stay stuck.
-        if (isTRUE(rv$exit_after_refine_save)) {
-          rv$exit_after_refine_save <- FALSE
-          send_paint_message("paint_exit_vertex_mode")
-          in_vertex_mode(FALSE)
-          controls$set_vertex_mode_ui(FALSE)
-          return()
-        }
-        rv$exit_after_refine_save <- TRUE
-        pending_action("manual_refine_save")
-        send_paint_message("paint_save_vertex_edits")
-        send_paint_message("paint_request_vertex_geojson")
-        return()
-      } else {
-        req(!is.null(rv$grid_sf))
-        # See mod_health_area_tab.R's identical guard for why -- same
-        # race is possible here (send_current_scene()'s message being
-        # sent is not the same moment as the browser actually finishing
-        # loadScene()), same fix.
-        if (!isTRUE(scene_load_confirmed())) {
-          showNotification('Boundaries are still loading -- try Refine Boundaries again in a moment.',
-                           type = 'warning', duration = 4)
-          return()
-        }
-        send_paint_message("paint_enter_vertex_mode", list(
-          smoothness = controls$vertex_smoothness(),
-          stiffness  = controls$vertex_stiffness(),
-          snapTolerance = controls$vertex_snap_tolerance()
-        ))
-        in_vertex_mode(TRUE)
+    # ── Editing: Save, Submit, Undo, Reset, Refine, drafts ───────────────────
+    editor <- boundary_editor(
+      session, controls, map_mod, rv, in_vertex_mode, send_paint_message,
+      active      = function() tab_active(),
+      scene_ready = function() scene_load_confirmed(),
+      fields      = c(saved = 'saved_team_sf', refined = 'smoothed_team_sf'),
+      canvas      = function() rv$district_sf, kind = 'team',
+      streets     = function() if (isTRUE(controls$follow_streets())) load_street_lines(district()),
+      river       = function() if (isTRUE(controls$one_bank())) river_for(rv$district_sf, rv$grid_sf),
+      area_names  = function() rv$team_names,
+      recompute   = function(cells) recompute_population_table(cells),
+      final_name  = 'Team areas',
+      on_reset    = function() send_paint_message('paint_set_colors', list(colors = as.list(current_fill_colors()), activeDfa = active_team_rv())),
+      # New team areas: numbers run from neighbour to neighbour (drawn from
+      # tracks: each keeps its team's number)
+      after_auto  = function(outline) {
+        map <- if (is.null(rv$from_tracks)) tryCatch(number_team_areas(outline), error = function(e) { cat('[numbering] failed:', conditionMessage(e), '\n'); NULL })
+        if (length(map)) .apply_team_names(map)
+      },
+      on_final    = function(act, outline, before) .store_teams(act, outline),
+      resend      = function() send_current_scene(),
+      draft_key   = function() draft_key_r(),
+      draft_extra = function() list(team_names = rv$team_names, team_ids = rv$team_ids, team_field_pop_overrides = rv$team_field_pop_overrides, from_tracks = rv$from_tracks),
+      draft_apply = function(x) {
+        for (k in names(x)) rv[[k]] <- x[[k]]
+        rv$tidy_on_load <- FALSE
+        restore_applied(TRUE)   # keep a late redraw from replacing it
+        if (!isTRUE(active_team_rv() %in% rv$team_names)) active_team_rv(rv$team_names[[1]])
       }
-      controls$set_vertex_mode_ui(in_vertex_mode())
-    }, ignoreInit = TRUE)
+    )
 
-    # Live re-simplify / re-stiffen while already in vertex mode -- same
-    # tradeoff as mod_health_area_tab.R's identical wiring: both discard
-    # in-progress manual edits, re-deriving from the cached raw trace.
-    observeEvent(controls$vertex_smoothness(), {
-      req(isTRUE(in_vertex_mode()))
-      send_paint_message("paint_set_vertex_smoothness", list(value = controls$vertex_smoothness()))
-    }, ignoreInit = TRUE)
+    # A Submit writes the finished boundary; FALSE = that failed (already reported).
+    .store_teams <- function(act, outline) {
+      if (act == 'save' || is.null(submit_stage_fn)) return(TRUE)
+      # Computed WorldPop per team, from the just-submitted boundary
+      # -- stored alongside it (team_worldpop_pop) so every later
+      # read (PDF/CSV export, the intro popup, this modal) uses this
+      # instead of re-running raster extraction every time.
+      team_worldpop_list <- tryCatch({
+        nms <- setdiff(unique(as.character(outline$dfa_name)), extra_dfa_names)
+        vals <- lapply(nms, function(nm) {
+          poly <- outline[outline$dfa_name == nm, , drop = FALSE]
+          sum(.polygon_u5_population(poly, u5_rast), na.rm = TRUE)
+        })
+        setNames(vals, nms)
+      }, error = function(e) list())
 
-    observeEvent(controls$vertex_stiffness(), {
-      req(isTRUE(in_vertex_mode()))
-      send_paint_message("paint_set_vertex_stiffness", list(value = controls$vertex_stiffness()))
-    }, ignoreInit = TRUE)
-
-    observeEvent(controls$vertex_snap_tolerance(), {
-      req(isTRUE(in_vertex_mode()))
-      send_paint_message("paint_set_vertex_snap_tolerance", list(value = controls$vertex_snap_tolerance()))
-    }, ignoreInit = TRUE)
-
-    observeEvent(controls$save_refinements_click(), {
-      req(isTRUE(in_vertex_mode()))
-      pending_action("manual_refine_save")
-      send_paint_message("paint_save_vertex_edits")
-      send_paint_message("paint_request_vertex_geojson")
-    }, ignoreInit = TRUE)
-
-    # ── Undo / Reset (refining) ──────────────────────────────────────────────
-    observeEvent(controls$refine_undo_click(), {
-      req(isTRUE(in_vertex_mode()))
-      send_paint_message("paint_vertex_undo")
-    }, ignoreInit = TRUE)
-
-    observeEvent(controls$refine_reset_click(), {
-      req(isTRUE(in_vertex_mode()))
-      send_paint_message("paint_reset_vertex_edits")
-    }, ignoreInit = TRUE)
-
-    observeEvent(controls$cleanup_boundaries_click(), {
-      cat("[cleanup_debug] button click fired. in_vertex_mode:", isTRUE(in_vertex_mode()), "\n")
-      req(isTRUE(in_vertex_mode()))
-      cat("[cleanup_debug] sending paint_run_cleanup\n")
-      send_paint_message("paint_run_cleanup")
-    }, ignoreInit = TRUE)
-
-    # Same reporting as mod_health_area_tab.R's identical wiring -- see
-    # that file's comment for why this is built in R via
-    # showNotification() rather than relying on the JS-side log surface.
-    observeEvent(map_mod$cleanup_result(), {
-      r <- map_mod$cleanup_result()
-      cat("[cleanup_debug] cleanup_result received. is.null:", is.null(r), "\n")
-      if (!is.null(r)) cat("[cleanup_debug] payload:", jsonlite::toJSON(r, auto_unbox = TRUE), "\n")
-      req(!is.null(r))
-      parts <- c(
-        if (isTRUE(r$totalPinched > 0)) sprintf('%d thin peninsula(s) pinched off', r$totalPinched),
-        if (isTRUE(r$totalAbsorbed > 0)) sprintf('%d small area(s)/island(s) absorbed into a neighbor', r$totalAbsorbed),
-        if (isTRUE(r$totalGaps > 0)) sprintf('%d gap/sliver point(s) closed', r$totalGaps),
-        if (isTRUE(r$overlapResolved > 0)) sprintf('%d overlap(s) resolved', r$overlapResolved)
-      )
-      if (length(parts) == 0 && !isTRUE(r$overlapRolledBack)) {
-        showNotification('Clean up: no holes, slivers, overlaps, or thin peninsulas found.', type = 'message', duration = 3)
-      } else if (length(parts) > 0) {
-        showNotification(paste0('Clean up: ', paste(parts, collapse = ', '), '.'), type = 'message', duration = 4)
-      }
-      if (isTRUE(r$overlapRolledBack)) {
-        showNotification(
-          sprintf('Clean up: %d overlap(s) detected but not automatically repaired -- the attempt didn\'t fully resolve them, so it was rolled back. Manual adjustment may be needed.', r$overlapRemaining %||% 0),
-          type = 'warning', duration = 8
-        )
-      }
-    }, ignoreInit = TRUE)
-
-    # Fires for three distinct reasons, distinguished by pending_action() --
-    # same pattern as mod_health_area_tab.R's identical wiring:
-    #   "manual_refine_save" -- user explicitly clicked Save Refinements.
-    #   "finalize_save"      -- Save was clicked; always runs this health
-    #                           area's boundary through vertex conversion
-    #                           as part of finishing, whether or not
-    #                           Refine Boundaries was ever opened.
-    #   "finalize_submit"    -- same, then writes it to the DB via
-    #                           submit_stage_fn -- this session is scoped
-    #                           to exactly one health area, so there's no
-    #                           more "combine everything cached" step.
-    observeEvent(map_mod$vertex_geojson(), {
-      payload <- map_mod$vertex_geojson()
-      # Back to Painting: leave vertex mode once this response has been
-      # handled -- on.exit, so it also happens when the save fails or the
-      # boundary comes back empty, rather than leaving the button stuck.
-      if (isTRUE(rv$exit_after_refine_save)) {
-        rv$exit_after_refine_save <- FALSE
-        on.exit({
-          send_paint_message("paint_exit_vertex_mode")
-          in_vertex_mode(FALSE)
-          controls$set_vertex_mode_ui(FALSE)
-        }, add = TRUE)
-      }
-      # No boundary in the reply (the browser couldn't build one): say so and
-      # drop the pending save/submit rather than leave it waiting.
-      if (is.null(payload$geojson)) {
-        if (!is.null(payload$error))
-          showNotification(paste("Could not read the refined boundary:", payload$error), type = "error", duration = 8)
-        pending_action(NULL)
-        return()
-      }
-      act <- pending_action()
-
-      parsed <- tryCatch(geojsonsf::geojson_sf(payload$geojson), error = function(e) e)
-      if (inherits(parsed, "error")) {
-        showNotification(paste("Could not read boundary:", parsed$message), type = "error", duration = 8)
-        pending_action(NULL)
-        return()
-      }
-      # A syntactically valid but EMPTY FeatureCollection (0 rows) parses
-      # without error, but geojsonsf::sf_geojson() on an empty sf object
-      # can return a length-0 result instead of a valid (empty) GeoJSON
-      # string -- which then crashes jsonlite::toJSON() inside
-      # send_paint_message() with "values must be length 1, but FUN(...)
-      # result is length 0" (confirmed from an actual production crash
-      # in this exact tab, not hypothetical -- same failure mode already
-      # fixed in mod_campaign_scope_tab.R, applied here too). Catching it
-      # here, before it ever reaches as_geojson_text()/send_paint_message(),
-      # turns a hard crash into a clear notification and an abandoned
-      # save instead.
-      if (is.null(parsed) || nrow(parsed) == 0) {
-        showNotification("The edited boundary came back empty -- nothing was saved. Try refining the boundary again.", type = "error", duration = 8)
-        pending_action(NULL)
-        return()
-      }
-      sf::st_crs(parsed) <- 4326
-
-      if (identical(act, "manual_refine_save")) {
-        rv$saved_team_sf    <- parsed
-        rv$smoothed_team_sf <- parsed
-        send_paint_message('paint_show_saved', list(geojson = as_geojson_text(parsed)))
-        showNotification("Boundary refinements saved.", type = "message", duration = 2)
-        pending_action(NULL)
-        return()
-      }
-
-      if (identical(act, "finalize_save") || identical(act, "finalize_submit")) {
-        rv$smoothed_team_sf <- parsed
-
-        if (isTRUE(rv$vertex_mode_silently_entered)) {
-          send_paint_message("paint_exit_vertex_mode")
-          rv$vertex_mode_silently_entered <- FALSE
-        }
-
-        .update_current_area(rv$current_assignments, saved_sf_override = parsed)
-        recompute_population_table(rv$current_assignments)
-
-        if (identical(act, "finalize_save")) {
-          showNotification(sprintf('Team areas saved for %s.', health_area_name()), type = 'message', duration = 2)
-          pending_action(NULL)
-          return()
-        }
-
-        if (!is.null(rv$saved_team_sf) && !is.null(submit_stage_fn)) {
-          # Computed WorldPop per team, from the just-submitted boundary
-          # -- stored alongside it (team_worldpop_pop) so every later
-          # read (PDF/CSV export, the intro popup, this modal) uses this
-          # instead of re-running raster extraction every time.
-          team_worldpop_list <- tryCatch({
-            nms <- setdiff(unique(as.character(rv$smoothed_team_sf$dfa_name)), extra_dfa_names)
-            vals <- lapply(nms, function(nm) {
-              poly <- rv$smoothed_team_sf[rv$smoothed_team_sf$dfa_name == nm, , drop = FALSE]
-              sum(.polygon_u5_population(poly, u5_rast), na.rm = TRUE)
-            })
-            setNames(vals, nms)
-          }, error = function(e) list())
-
-          ok <- submit_stage_fn(list(
-            saved_team_sf             = rv$saved_team_sf,
-            team_names                = rv$team_names,
-            current_team_assignments  = setNames(as.list(rv$current_assignments), as.character(rv$grid_sf$cell_id)),
-            smoothed_team_sf          = rv$smoothed_team_sf,
-            # Persisted alongside the boundaries so exports (PDF + CSV,
-            # both via .build_team_summary_table()) can show each team's
-            # OWN field-verified population instead of naively dividing
-            # the health area's field target equally across teams --
-            # this reactiveValues field was previously session-local
-            # only, invisible to anything reading the saved snapshot.
-            team_field_pop_overrides = rv$team_field_pop_overrides,
-            team_worldpop_pop         = team_worldpop_list,
-            team_ids                  = rv$team_ids,
-            paint_grid_spec           = rv$grid_spec %||% NA   # NA = standard grid
-          ))
-          # A failed save already showed its own error; stop here rather
-          # than continuing to the population/publish prompts.
-          if (isFALSE(ok)) { pending_action(NULL); return() }
-          # Field population entry happens HERE, after this submit, the
-          # same way mod_health_area_tab.R's own field-target modal
-          # appears right after its submit -- not as an always-editable
-          # table column (it can also be reopened later from the box above
-          # the table). Its "Done" handler saves the entries in place, then
-          # shows .show_make_current_prompt() itself.
-          .show_team_population_targets_modal(after_submit = TRUE)
-        }
-        pending_action(NULL)
-        return()
-      }
-    }, ignoreInit = TRUE)
+      ok <- submit_stage_fn(list(
+        saved_team_sf             = outline,
+        team_names                = rv$team_names,
+        current_team_assignments  = setNames(as.list(rv$current_assignments), as.character(rv$grid_sf$cell_id)),
+        smoothed_team_sf          = outline,
+        # so exports show each team's own field figure rather than an equal
+        # share of the health area's
+        team_field_pop_overrides  = rv$team_field_pop_overrides,
+        team_worldpop_pop         = team_worldpop_list,
+        team_ids                  = rv$team_ids,
+        paint_grid_spec           = rv$grid_spec %||% NA   # NA = standard grid
+      ))
+      if (isFALSE(ok)) return(FALSE)
+      # Field figures are entered after the submit; its "Done" then asks about publishing
+      .show_team_population_targets_modal(after_submit = TRUE)
+      TRUE
+    }
 
     # ── "Make current" prompt — shown right after a team-area submission,
     # scoped to just this one health area, independent of anything else in
@@ -1611,79 +1510,6 @@ teamAreaTabServer <- function(
       # Team Field Target U5s are NOT written back to the health area's
       # own Field Target U5 on publish -- field figures stay at the level
       # they were entered.
-    }, ignoreInit = TRUE)
-
-    # saved_sf_override lets callers supply an already-computed boundary
-    # (the vertex-converted result) instead of having this function
-    # rebuild a fresh raw-grid one -- used by the finalize_save/
-    # finalize_submit path above, where rebuilding here would silently
-    # discard the conversion that was just done.
-    .update_current_area <- function(ordered_assignments, saved_sf_override = NULL) {
-      saved <- if (!is.null(saved_sf_override)) {
-        saved_sf_override
-      } else {
-        tryCatch(
-          build_saved_dfa_sf(grid_sf = rv$grid_sf, assignments = ordered_assignments, district_sf = rv$district_sf),
-          error = function(e) NULL
-        )
-      }
-      # Second layer of the same guard the vertex_geojson() observer
-      # above already has for its own path into this function -- this
-      # one covers the OTHER caller (the assignments() observer, via
-      # build_saved_dfa_sf()), which could in principle also produce an
-      # empty result and crash send_paint_message()'s as_geojson_text()
-      # call below the same way. Same pattern already applied in
-      # mod_campaign_scope_tab.R's .update_current_scope().
-      if (is.null(saved) || nrow(saved) == 0) return(invisible(NULL))
-      rv$saved_team_sf <- saved
-      send_paint_message('paint_show_saved', list(geojson = as_geojson_text(saved)))
-      invisible(saved)
-    }
-
-    observeEvent(map_mod$assignments(), {
-      payload <- map_mod$assignments()
-      req(!is.null(payload$assignments), !is.null(rv$grid_sf), !is.null(rv$district_sf))
-
-      js_assignments <- payload$assignments
-      ordered <- vapply(as.character(rv$grid_sf$cell_id), function(id) {
-        val <- js_assignments[[id]]
-        if (is.null(val) || !nzchar(val)) rv$initial_assignments[as.integer(id)] else as.character(val)
-      }, character(1))
-
-      known <- ordered[!is.na(ordered) & nzchar(ordered)]
-      if (length(setdiff(unique(known), rv$team_names)) > 0) { pending_action(NULL); return() }
-
-      rv$current_assignments <- ordered
-      act <- pending_action()
-
-      if (identical(act, 'capture') || identical(act, 'refresh')) {
-        recompute_population_table(ordered)
-        pending_action(NULL); return()
-      }
-
-      # Save and Submit both always finish by running the CURRENT health
-      # area's boundary through grid -> vertex conversion before anything
-      # is cached or written to the DB -- see the vertex_geojson observer
-      # above for where finalize_save/finalize_submit actually
-      # complete. No longer depends on the user having opened Refine
-      # Boundaries themselves; if they have (in_vertex_mode() is TRUE),
-      # this finalizes their current live edits directly instead.
-      if (identical(act, 'save') || identical(act, 'submit')) {
-        pending_action(if (identical(act, 'save')) 'finalize_save' else 'finalize_submit')
-        if (!isTRUE(in_vertex_mode())) {
-          rv$vertex_mode_silently_entered <- TRUE
-          send_paint_message("paint_enter_vertex_mode", list(
-            smoothness = isolate(controls$vertex_smoothness()) %||% 2,
-            stiffness  = isolate(controls$vertex_stiffness()) %||% 6,
-            snapTolerance = isolate(controls$vertex_snap_tolerance()) %||% 20
-          ))
-        }
-        send_paint_message("paint_save_vertex_edits")
-        send_paint_message("paint_request_vertex_geojson")
-        return()
-      }
-
-      pending_action(NULL)
     }, ignoreInit = TRUE)
 
     # ── Stale-draft handling ─────────────────────────────────────────────────

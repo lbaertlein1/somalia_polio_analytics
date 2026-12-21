@@ -886,23 +886,11 @@ function getApp(msg) {
     Object.keys(cells).forEach(cid => { if (!sample || cells[cid].size < sample.size) sample = cells[cid]; });
     this._vertexCellSample = sample;
 
-    const cellIds = Object.keys(cells);
-    const undefinedCount = cellIds.filter(cid => assignments[cid] === undefined || assignments[cid] === null).length;
-    const uniqueAreas = [...new Set(cellIds.map(cid => assignments[cid]).filter(v => v !== undefined && v !== null))];
-    console.log('[refine_debug] enterVertexMode: total cells:', cellIds.length,
-               '| undefined/null assignments:', undefinedCount,
-               '| unique area values seen:', JSON.stringify(uniqueAreas),
-               '| this.mode before entering:', this.mode);
-
     const { rawIdRingsByArea, vertexPos } = traceRealGridBoundaries(cells, cellCorners, assignments);
     this._rawIdRingsByArea = rawIdRingsByArea;
     this._rawVertexPos = vertexPos;
-    console.log('[refine_debug] traceRealGridBoundaries result: areas with rings:', Object.keys(rawIdRingsByArea).length,
-               '| total vertex positions:', Object.keys(vertexPos).length,
-               '| rings per area:', JSON.stringify(Object.fromEntries(Object.entries(rawIdRingsByArea).map(([k, v]) => [k, v.length]))));
-
     this.vertexSmoothness = opts.smoothness || this.vertexSmoothness || 2;
-    this.vertexStiffness = opts.stiffness || this.vertexStiffness || 6;
+    this.vertexStiffness = opts.stiffness || this.vertexStiffness || 17;
     this.vertexSnapTolerance = opts.snapTolerance || this.vertexSnapTolerance || 20;
     // Checked BEFORE anything below changes state: refined boundaries are
     // on the map and nothing has been painted since.
@@ -911,23 +899,13 @@ function getApp(msg) {
 
     // Continue from the earlier refinement instead of the fresh grid trace.
     this._refinedStartModel = null;
+    this._tidied = false;
     if (continueFromRefined) {
       try {
-        const m = buildVertexModelFromGeojson(this._savedGeojsonRaw, this.vertexAreaNameKey || 'dfa_name');
-        const nAreas = Object.keys(m.areaRings).length;
-        // Usable only if neighbouring borders actually line up (shared
-        // edges exist whenever there's more than one area); otherwise
-        // stay on the grid trace rather than hand over a broken model.
-        if (nAreas > 0 && (nAreas < 2 || m.sharedEdgeCount > 0)) {
-          this.vertexPos = m.vertexPos;
-          this.areaRings = m.areaRings;
-          this.outerVertexIds = m.outerVertexIds;
-          this.outerRings = buildOuterRingsFromModel(this.areaRings, this.outerVertexIds);
-          // Reset inside this session returns here, not to the grid trace.
+        if (this._useRefinedModel(this._savedGeojsonRaw)) {
           this._refinedStartModel = this._snapshotVertexState();
           this.vertexUndoStack = [];
           this.emitVertexUndoCount();
-          this._rebuildEngineOnly();
         } else {
           console.warn('[refine] saved boundaries have no shared borders -- starting from the grid trace');
         }
@@ -939,6 +917,44 @@ function getApp(msg) {
     this.mode = 'vertex';
     this._hidePaintLayersForVertexMode();
     this.ensureVertexLayerGroup();
+    this.drawVertexBoundaries();
+  },
+
+  // Makes refined boundaries (GeoJSON) the ones being edited. The undo stack
+  // and Reset's starting point are left alone. False if borders don't line up
+  // (shared edges exist whenever there's more than one area).
+  _useRefinedModel: function(gj) {
+    this._cellsSynced = false;
+    const m = buildVertexModelFromGeojson(gj, this.vertexAreaNameKey || 'dfa_name');
+    const nAreas = Object.keys(m.areaRings).length;
+    if (!(nAreas > 0 && (nAreas < 2 || m.sharedEdgeCount > 0))) return false;
+    this.vertexPos = m.vertexPos;
+    this.areaRings = m.areaRings;
+    this.outerVertexIds = m.outerVertexIds;
+    this.outerRings = buildOuterRingsFromModel(this.areaRings, this.outerVertexIds);
+    this._tidied = true;
+    this._rebuildEngineOnly();
+    return true;
+  },
+
+  // Boundaries tidied on the server while refining. reason:
+  //   'start'   -- just entered from painting, or smoothness changed: the new
+  //                starting point (Reset returns here, nothing to undo)
+  //   'cleanup' -- Clean Up Boundaries: one undo step
+  //   'edit'    -- after a drag, part of that drag's own undo step. Dropped if
+  //                another drag has begun since (editSeq).
+  loadVertexModel: function(geojsonText, reason, editSeq) {
+    if (this.mode !== 'vertex' || !geojsonText || this.activeDrag) return;
+    if (reason === 'edit' && editSeq !== this._editSeq) return;
+    const before = this._snapshotVertexState();
+    if (!this._useRefinedModel(typeof geojsonText === 'string' ? JSON.parse(geojsonText) : geojsonText)) return;
+    if (reason === 'start') {
+      this._refinedStartModel = this._snapshotVertexState();
+      this.vertexUndoStack = [];
+      this.emitVertexUndoCount();
+    } else if (reason === 'cleanup') {
+      this.pushVertexUndo(before);
+    }
     this.drawVertexBoundaries();
   },
 
@@ -965,6 +981,7 @@ function getApp(msg) {
   },
 
   _restoreVertexSnapshot: function(snapshot) {
+    this._cellsSynced = false;
     this.vertexPos = snapshot.vertexPos;
     this.areaRings = snapshot.areaRings;
     this.outerVertexIds = new Set(snapshot.outerVertexIds);
@@ -979,9 +996,19 @@ function getApp(msg) {
 
   vertexUndo: function() {
     if (!this.vertexUndoStack || this.vertexUndoStack.length === 0) return;
+    this._editSeq = (this._editSeq || 0) + 1;
     const snapshot = this.vertexUndoStack.pop();
     this._restoreVertexSnapshot(snapshot);
     this.emitVertexUndoCount();
+    this.emitRefineEdit(true);
+  },
+
+  // The map after a drag in Refine: the server cleans it and puts the moved
+  // stretch on a street. undo: an undo or reset, which it only takes note of.
+  emitRefineEdit: function(undo) {
+    Shiny.setInputValue(this.assignmentsInputId + '_refine_edit',
+      { geojson: JSON.stringify(buildAreaGeojson(this.areaRings, this.vertexPos, this.vertexAreaNameKey || 'dfa_name')), editSeq: this._editSeq, undo: !!undo },
+      { priority: 'event' });
   },
 
   emitVertexUndoCount: function() {
@@ -997,12 +1024,14 @@ function getApp(msg) {
   // its checkpoints are meaningful once the whole edit history is wiped.
   resetVertexEdits: function() {
     if (!this._rawIdRingsByArea) return;
+    this._editSeq = (this._editSeq || 0) + 1;
     // Continuing an earlier refinement: reset to where this session
     // started (that refinement), not all the way back to the grid trace.
     if (this._refinedStartModel) {
       this._restoreVertexSnapshot(JSON.parse(JSON.stringify(this._refinedStartModel)));
       this.vertexUndoStack = [];
       this.emitVertexUndoCount();
+      this.emitRefineEdit(true);
       return;
     }
     this._applyVertexParams();
@@ -1040,6 +1069,7 @@ function getApp(msg) {
   // and rebuilds the engine with the current constants (including
   // stiffness). Called on entry and whenever smoothness/stiffness change.
   _applyVertexParams: function() {
+    this._cellsSynced = false;
     const { areaRings, outerVertexIds } = simplifyVertexBoundary(
       this._rawIdRingsByArea, this._rawVertexPos, this.vertexSmoothness
     );
@@ -1096,6 +1126,7 @@ function getApp(msg) {
     // Re-derives from the grid trace (see above), so an earlier
     // refinement this session continued from no longer applies.
     this._refinedStartModel = null;
+    this._tidied = false;
     this._applyVertexParams();
   },
 
@@ -1106,17 +1137,6 @@ function getApp(msg) {
   setVertexStiffness: function(s) {
     if (!this._rawIdRingsByArea) return;
     this.vertexStiffness = s;
-    this._rebuildEngineOnly();
-  },
-
-  // Same reasoning as stiffness: snap tolerance only affects how eagerly
-  // the engine merges near-coincident vertices going forward -- it has no
-  // bearing on the boundary's CURRENT shape, so it must never touch
-  // vertexPos/areaRings or discard edits. Only the engine's constants get
-  // rebuilt.
-  setVertexSnapTolerance: function(pct) {
-    if (!this._rawIdRingsByArea) return;
-    this.vertexSnapTolerance = pct;
     this._rebuildEngineOnly();
   },
 
@@ -1139,7 +1159,7 @@ function getApp(msg) {
     // and wrapping the rasterization in try/catch so a failure there
     // costs at most this one save's worth of edits -- never the ability
     // to leave vertex mode at all.
-    if (this.vertexEngine) {
+    if (this.vertexEngine && !this._cellsSynced) {
       try {
         const tester = buildAreaMembershipTester(this.areaRings, this.vertexPos);
         Object.keys(this.centroids).forEach(cid => {
@@ -1428,6 +1448,8 @@ function getApp(msg) {
   // split vertex behind after undoing only the drag.
   _captureVertexBaselineOnce: function() {
     if (this._vertexBaselineCaptured) return;
+    this._cellsSynced = false;
+    this._editSeq = (this._editSeq || 0) + 1;   // a tidied map still on its way for an earlier drag is now out of date
     this._vertexEditBaselineStr = JSON.stringify(this._snapshotVertexState());
     this._vertexBaselineCaptured = true;
   },
@@ -1591,13 +1613,18 @@ function getApp(msg) {
       this._vertexBaselineCaptured = false;
       if (baselineStr !== JSON.stringify(this._snapshotVertexState())) {
         this.pushVertexUndo(JSON.parse(baselineStr));
+        this.emitRefineEdit(false);
       }
     }
   },
 
   saveVertexBoundaryEdits: function() {
     if (!this.vertexEngine) return;
-    this.vertexEngine.saveVertexEdits();
+    // Boundaries continued from an earlier refinement were already repaired.
+    // Running the repairs again on them moved borders nobody had touched and
+    // made overlaps, so only a fresh grid trace gets them here; the server
+    // cleans every saved boundary (helpers/boundary_engine.R).
+    if (!this._tidied) this.vertexEngine.saveVertexEdits();
     this.syncFromEngine();
     this.drawVertexBoundaries();
   },
@@ -1640,6 +1667,7 @@ function getApp(msg) {
 
   emitVertexGeojson: function() {
     const inputId = this.vertexGeojsonInputId || (this.assignmentsInputId + '_vertex_geojson');
+    this.flushPainted();
     // Always answer, even when the boundary can't be built (e.g. vertex
     // mode never started): R waits on this reply -- Back to Painting
     // leaves vertex mode only once it arrives.
@@ -1656,7 +1684,7 @@ function getApp(msg) {
     }
     Shiny.setInputValue(
       inputId,
-      { geojson: geojsonText, error: error, epoch: this.paintEpoch, nonce: Date.now() },
+      { geojson: geojsonText, error: error, epoch: this.paintEpoch, tidied: !!this._tidied, nonce: Date.now() },
       { priority: 'event' }
     );
   },
@@ -1808,6 +1836,7 @@ function getApp(msg) {
           }
         });
 
+        this.addFullscreenButton();
         setTimeout(() => this.map.invalidateSize(), 300);
         setTimeout(() => this.map.invalidateSize(), 900);
       },
@@ -1852,7 +1881,7 @@ function getApp(msg) {
           color: this.borderColorForDfa(nm),
           weight: 2.5,
           opacity: 1,
-          dashArray: null,
+          dashArray: this._savedIsOutline && !this.showingRefined() ? '5 5' : null,   // painted since: the last borders, for comparison
           fill: highlight,
           fillColor: '#FFD400',
           fillOpacity: highlight ? 0.25 : 0
@@ -2117,6 +2146,12 @@ function getApp(msg) {
       // the currently active one. Uniqueness itself is validated on the R
       // side before this ever gets sent -- this just applies whatever
       // rename R has already approved.
+      // Several at once, through temporary names so that two can swap.
+      renameAreas: function(from, to) {
+        from.forEach((n, i) => this.renameArea(n, '\u0001' + i));
+        to.forEach((n, i) => this.renameArea('\u0001' + i, n));
+      },
+
       renameArea: function(oldName, newName) {
         if (!oldName || !newName || oldName === newName) return;
         Object.keys(this.assignments).forEach(cid => {
@@ -2198,6 +2233,115 @@ function getApp(msg) {
         this._strokeChanges = null;
         if (Object.keys(changes).length === 0) return; // no-op stroke
         this.pushUndo(changes);
+        this.schedulePainted();
+      },
+
+      // Full screen: the map covers the page, and the browser goes full screen
+      // where it allows that. Covering the page (rather than showing the map
+      // element alone) keeps the app's windows and notices visible.
+      addFullscreenButton: function() {
+        const box = this.map.getContainer(), root = document.documentElement;
+        const Btn = L.Control.extend({ options: { position: 'topleft' }, onAdd: () => {
+          const bar = L.DomUtil.create('div', 'leaflet-bar'), a = L.DomUtil.create('a', 'paint-fs-btn', bar);
+          a.href = '#';
+          a.setAttribute('role', 'button');
+          const set = (on) => {
+            box.classList.toggle('paint-fullscreen', on);
+            a.textContent = on ? '\u2715' : '\u26F6';
+            a.title = on ? 'Leave full screen (Esc)' : 'Full screen';
+            a.setAttribute('aria-label', a.title);
+            setTimeout(() => this.map.invalidateSize(), 100);
+          };
+          set(false);
+          const isOn = () => box.classList.contains('paint-fullscreen');
+          const leave = () => { set(false); if (document.fullscreenElement) document.exitFullscreen(); };
+          L.DomEvent.disableClickPropagation(bar);
+          L.DomEvent.on(bar, 'mousedown', L.DomEvent.stopPropagation);
+          L.DomEvent.on(a, 'click', (e) => {
+            L.DomEvent.stop(e);
+            if (isOn()) { leave(); return; }
+            set(true);
+            if (root.requestFullscreen) root.requestFullscreen().catch(() => {});
+          });
+          document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && isOn()) set(false); });
+          document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && isOn()) leave(); });
+          return bar;
+        } });
+        new Btn().addTo(this.map);
+      },
+
+      // ── Drafts ───────────────────────────────────────────────────────────
+      // The painting goes to the server shortly after each stroke, undo or
+      // reset, which stores it as a draft (helpers/boundary_editor.R). Sent
+      // compactly: area names once, then "name number:cell count" runs in the
+      // order the grid was sent (-1 = no area).
+      schedulePainted: function() {
+        clearTimeout(this._paintedTimer);
+        this._paintedTimer = setTimeout(() => this.flushPainted(), 1500);
+      },
+
+      flushPainted: function() {
+        if (!this._paintedTimer) return;
+        clearTimeout(this._paintedTimer);
+        this._paintedTimer = null;
+        const names = [], index = {}, runs = [];
+        let last = null, n = 0;
+        (this._cellOrder || []).forEach((id) => {
+          const v = this.assignments[id];
+          let k = -1;
+          if (v !== undefined && v !== null && v !== '') {
+            if (!(v in index)) { index[v] = names.length; names.push(v); }
+            k = index[v];
+          }
+          if (k === last) { n++; return; }
+          if (n) runs.push(last + ':' + n);
+          last = k; n = 1;
+        });
+        if (n) runs.push(last + ':' + n);
+        Shiny.setInputValue(this.assignmentsInputId + '_painted',
+          { epoch: this.paintEpoch, names: names, runs: runs.join(','), nonce: Date.now() }, { priority: 'event' });
+      },
+
+      _clockTime: function(ms) {
+        const d = new Date(ms), t = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        return d.toDateString() === new Date().toDateString() ? t : d.toLocaleDateString([], { day: 'numeric', month: 'short' }) + ' ' + t;
+      },
+
+      // Small note on the map; without a time it goes away.
+      showDraftNote: function(at) {
+        if (this._draftNote) { this._draftNote.remove(); this._draftNote = null; }
+        if (!at || !this.map) return;
+        this._draftNote = L.DomUtil.create('div', 'paint-draft-note', this.map.getContainer());
+        this._draftNote.textContent = 'Draft saved ' + this._clockTime(at) + ' (not submitted)';
+      },
+
+      // Covers the map until answered, so nothing is painted before that.
+      offerDraft: function(at) {
+        this._removeDraftOffer();
+        if (!this.map) return;
+        const cover = L.DomUtil.create('div', 'paint-draft-offer', this.map.getContainer());
+        const box = L.DomUtil.create('div', 'paint-draft-box', cover);
+        L.DomUtil.create('p', '', box).textContent = 'You have work on this map from ' + this._clockTime(at) + ' that was not submitted.';
+        const button = (label, choice, cls) => {
+          const b = L.DomUtil.create('button', 'btn btn-sm ' + cls, box);
+          b.type = 'button';
+          b.textContent = label;
+          L.DomEvent.on(b, 'click', (e) => {
+            L.DomEvent.stop(e);
+            this._removeDraftOffer();
+            Shiny.setInputValue(this.assignmentsInputId + '_autosave_choice', { choice: choice, nonce: Date.now() }, { priority: 'event' });
+          });
+        };
+        button('Continue from it', 'continue', 'btn-primary');
+        button('Discard it', 'discard', 'btn-default');
+        L.DomEvent.disableClickPropagation(cover);
+        L.DomEvent.disableScrollPropagation(cover);
+        L.DomEvent.on(cover, 'mousedown mousemove pointerdown contextmenu', L.DomEvent.stopPropagation);
+        this._draftOffer = cover;
+      },
+
+      _removeDraftOffer: function() {
+        if (this._draftOffer) { this._draftOffer.remove(); this._draftOffer = null; }
       },
 
       undo: function() {
@@ -2222,6 +2366,7 @@ function getApp(msg) {
         this.paintEpoch++;
         this._afterPaintChange(wasRefinedView, changedIds);
         this.emitUndoCount();
+        this.schedulePainted();
       },
 
       emitUndoCount: function() {
@@ -2406,6 +2551,28 @@ function getApp(msg) {
       // in place -- called from a separate, lightweight
       // paint_update_context_layers message the R side sends once
       // either reactive resolves after the initial scene load.
+      // For comparison only: an earlier campaign's boundaries and the places
+      // team tracks didn't decide. In a pane of their own that lets clicks
+      // through; kept when the scene reloads (the server clears them).
+      setReference: function(msg) {
+        this.ensureMap();
+        if (!this.map) return;
+        if (!this.map.getPane('referencePane')) {
+          const pane = this.map.createPane('referencePane');
+          pane.style.zIndex = 440;
+          pane.style.pointerEvents = 'none';
+        }
+        if (!this._refRenderer) this._refRenderer = L.svg({ pane: 'referencePane' });
+        const draw = (key, gj, style) => {
+          if (this[key]) { this.map.removeLayer(this[key]); this[key] = null; }
+          if (!gj) return;
+          const geo = (typeof gj === 'string') ? JSON.parse(gj) : gj;
+          this[key] = L.geoJSON(geo, { pane: 'referencePane', renderer: this._refRenderer, interactive: false, style: style }).addTo(this.map);
+        };
+        draw('refFilledLayer', msg.filled, { stroke: false, fillColor: '#0f172a', fillOpacity: 0.35 });
+        draw('refPrevLayer', msg.previous, { color: '#db2777', weight: 2.5, dashArray: '7 5', opacity: 1, fill: false });
+      },
+
       updateContextLayers: function(msg) {
         if (!this.map) return;
         this.updateSettlementExtentsLayer(msg.settlementExtentsGeojson);
@@ -2635,6 +2802,11 @@ function getApp(msg) {
       loadScene: function(msg) {
         this.ensureMap();
         this.clearScene();
+        clearTimeout(this._paintedTimer);   // belongs to the map being replaced
+        this._paintedTimer = null;
+        this._cellOrder = [];
+        this._removeDraftOffer();
+        this.showDraftNote(null);
 
         this.initialAssignments = JSON.parse(JSON.stringify(msg.initialAssignments));
         this.assignments = JSON.parse(JSON.stringify(msg.initialAssignments));
@@ -2652,6 +2824,7 @@ function getApp(msg) {
         this._strokeChanges = null;
         this.paintEpoch = 0;
         this.refinedEpoch = msg.savedRefined ? 0 : null;
+        this._savedIsOutline = !!(msg.savedRefined || msg.savedOlder);
         if (msg.undoCountInputId) this.undoCountInputId = msg.undoCountInputId;
         this.emitUndoCount();
 
@@ -2717,6 +2890,7 @@ function getApp(msg) {
           onEachFeature: (feature, layer) => {
             const id = String(feature.properties.cell_id);
             this.cellLayers[id] = layer;
+            this._cellOrder.push(id);
             const lat = feature.properties.centroid_lat, lng = feature.properties.centroid_lon;
             this.centroids[id] = { lng, lat };
             // Variable grid: a coarse cell (size > 1) can be wider than the
@@ -2851,12 +3025,21 @@ function getApp(msg) {
         }
         this.assignments = JSON.parse(JSON.stringify(this.initialAssignments));
         this.paintEpoch++;
+        this.schedulePainted();
         this.refinedEpoch = null;
         this.refreshAllStyles();
         if (this.savedLayer) {
           this.map.removeLayer(this.savedLayer);
           this.savedLayer = null;
         }
+      },
+
+      // Cells rebuilt on the server to match the outline now on the map.
+      // Not painting: the paint counter stays as it is.
+      syncAssignments: function(cells) {
+        Object.keys(cells || {}).forEach(cid => { if (cid in this.assignments) this.assignments[cid] = cells[cid]; });
+        this._cellsSynced = true;   // leaving Refine needn't work the cells out again (until the next edit)
+        this.refreshAllStyles();
       },
 
       emitAssignments: function() {
@@ -2877,6 +3060,7 @@ function getApp(msg) {
           this.savedLayer = null;
         }
         this.refinedEpoch = refined ? (typeof epoch === 'number' ? epoch : this.paintEpoch) : null;
+        this._savedIsOutline = !!refined;
         this._savedGeojsonRaw = null;
 
         if (!geojsonText) {
@@ -2893,6 +3077,7 @@ function getApp(msg) {
 
         // Grid visibility depends on whether these are refined boundaries.
         this.refreshAllStyles();
+        this.restyleSaved();
         this.bringPointLayersToFront();
       }
     };
@@ -2917,6 +3102,10 @@ function getApp(msg) {
       getApp(msg).updateContextLayers(msg);
     });
 
+    Shiny.addCustomMessageHandler('paint_set_reference', function(msg) {
+      getApp(msg).setReference(msg);
+    });
+
     Shiny.addCustomMessageHandler('paint_reveal_wave', function(msg) {
       getApp(msg).revealWave(msg);
     });
@@ -2928,6 +3117,19 @@ function getApp(msg) {
     Shiny.addCustomMessageHandler('paint_reset', function(msg) {
       getApp(msg).resetAssignments();
     });
+
+    Shiny.addCustomMessageHandler('paint_offer_autosave', function(msg) {
+      getApp(msg).offerDraft(msg.at);
+    });
+
+    Shiny.addCustomMessageHandler('paint_autosave_note', function(msg) {
+      getApp(msg).showDraftNote(msg.at);
+    });
+
+    // Painting not sent yet goes out before leaving the tab or the page
+    const flushAll = () => Object.values(window.paintApps || {}).forEach((a) => { if (a.flushPainted) a.flushPainted(); });
+    $(document).on('hide.bs.tab', flushAll);
+    window.addEventListener('pagehide', flushAll);
 
     Shiny.addCustomMessageHandler('paint_undo', function(msg) {
       getApp(msg).undo();
@@ -2975,10 +3177,6 @@ function getApp(msg) {
       getApp(msg).setVertexStiffness(msg.value);
     });
 
-    Shiny.addCustomMessageHandler('paint_set_vertex_snap_tolerance', function(msg) {
-      getApp(msg).setVertexSnapTolerance(msg.value);
-    });
-
     Shiny.addCustomMessageHandler('paint_save_vertex_edits', function(msg) {
       const app = getApp(msg);
       // saveVertexBoundaryEdits() runs the full repair pipeline
@@ -3018,6 +3216,10 @@ function getApp(msg) {
       setTimeout(() => app.emitVertexGeojson(), 0);
     });
 
+    Shiny.addCustomMessageHandler('paint_load_vertex_model', function(msg) {
+      getApp(msg).loadVertexModel(msg.geojson, msg.reason, msg.editSeq);
+    });
+
     Shiny.addCustomMessageHandler('paint_vertex_undo', function(msg) {
       getApp(msg).vertexUndo();
     });
@@ -3028,6 +3230,14 @@ function getApp(msg) {
 
     Shiny.addCustomMessageHandler('paint_rename_area', function(msg) {
       getApp(msg).renameArea(msg.oldName, msg.newName);
+    });
+
+    Shiny.addCustomMessageHandler('paint_rename_areas', function(msg) {
+      getApp(msg).renameAreas([].concat(msg.from), [].concat(msg.to));
+    });
+
+    Shiny.addCustomMessageHandler('paint_sync_assignments', function(msg) {
+      getApp(msg).syncAssignments(msg.assignments);
     });
 
     Shiny.addCustomMessageHandler('paint_request_assignments', function(msg) {
