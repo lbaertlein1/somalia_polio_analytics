@@ -488,6 +488,23 @@ extract_cell_population <- function(grid_sf, u5_rast) {
 }
 
 
+# Disk cache for the outline-only part of a scene (see scene() below), in this
+# R session's temp folder. Oldest files are dropped past SCENE_CACHE_MAX.
+SCENE_CACHE_MAX <- 40
+.scene_cache_dir <- function() { d <- file.path(tempdir(), 'scene_cache'); dir.create(d, showWarnings = FALSE); d }
+.scene_cache_get <- function(key) {
+  f <- file.path(.scene_cache_dir(), paste0(key, '.rds'))
+  if (!file.exists(f)) return(NULL)
+  tryCatch({ Sys.setFileTime(f, Sys.time()); readRDS(f) }, error = function(e) NULL)
+}
+.scene_cache_put <- function(key, value) {
+  d <- .scene_cache_dir()
+  tryCatch(saveRDS(value, file.path(d, paste0(key, '.rds')), compress = FALSE), error = function(e) NULL)
+  f <- list.files(d, full.names = TRUE)
+  if (length(f) > SCENE_CACHE_MAX) unlink(f[order(file.mtime(f))][seq_len(length(f) - SCENE_CACHE_MAX)])
+  invisible(NULL)
+}
+
 initialHealthAreaGenerationServer <- function(
     id,
     district_sf,           # planning area sf (health area, for Team Areas) — used for grid
@@ -870,25 +887,6 @@ initialHealthAreaGenerationServer <- function(
       if (!identical(sf::st_crs(district_sf_value), sf::st_crs(4326)))
         district_sf_value <- sf::st_transform(district_sf_value, 4326)
       
-      grid_info <- .t("grid build", {
-        make_paint_grid(district_sf = district_sf_value, grid_n = grid_n(), grid_spec = grid_spec())
-      })
-      is_variable <- !is.null(grid_info$lattice)
-      grid_sf_value <- grid_info$grid_sf
-      cat(sprintf("[timing] grid cells: %d (grid_n=%d, cellsize~%.0f m)\n",
-                  nrow(grid_sf_value), grid_n(),
-                  grid_info$max_dim_m / grid_n()))
-      
-      neighbors_list_value <- .t("neighbors list", {
-        if (is_variable) variable_grid_neighbors(grid_sf_value, grid_info$lattice, allow_diagonal) else
-        build_neighbors_list(
-          grid_sf        = grid_sf_value,
-          allow_diagonal = allow_diagonal,
-          ncols_full     = grid_info$ncols_full,
-          inside_mask    = grid_info$inside_mask
-        )
-      })
-      
       # Use full district sf for friction path lookup (urban/rural areas
       # don't have zone/region/district columns; full district sf does).
       friction_sf_for_lookup <- if (!is.null(friction_district_sf)) {
@@ -903,59 +901,115 @@ initialHealthAreaGenerationServer <- function(
           file.path(friction_dir_value, "district_friction_index.csv")
       )
       
-      cell_friction_raw_value <- .t("friction extract", {
-        extract_cell_friction_from_raster(
-          grid_sf = grid_sf_value, district_sf = district_sf_value,
-          friction_path = friction_path_value
-        )
-      })
-      
+      # Everything below up to the growing step depends only on the outline,
+      # the grid, the rasters, rivers and subdivision lines -- not on the
+      # sites or any saved map -- and is the slow part of opening a district
+      # (about 35-45 s for Kismayo). Kept on disk for this R session, keyed
+      # by those inputs (.scene_cache_*), so reopening a district, or a
+      # second user opening it on the same server, skips it.
+      subdiv_lines_value <- subdivision_lines_sf()
+      river_value <- river()
+      base_key <- rlang::hash(list('scene-base-1', sf::st_as_binary(sf::st_geometry(district_sf_value)), grid_n(), grid_spec(),
+                                   friction_path_value, unclass(file.info(friction_path_value)[, c('size', 'mtime')]),
+                                   if (!is.null(u5_rast)) terra::sources(u5_rast),
+                                   if (!is.null(subdiv_lines_value) && nrow(subdiv_lines_value)) sf::st_as_binary(sf::st_geometry(subdiv_lines_value)),
+                                   river_value, allow_diagonal))
+      base <- .scene_cache_get(base_key)
+      if (!is.null(base)) {
+        cat('[timing] grid, friction, population: from cache\n')
+        shiny::incProgress(amount = 5/8, detail = 'Loading the map grid')
+      } else {
+        base <- local({
+          grid_info <- .t("grid build", {
+            make_paint_grid(district_sf = district_sf_value, grid_n = grid_n(), grid_spec = grid_spec())
+          })
+          is_variable <- !is.null(grid_info$lattice)
+          grid_sf_value <- grid_info$grid_sf
+          cat(sprintf("[timing] grid cells: %d (grid_n=%d, cellsize~%.0f m)\n",
+                      nrow(grid_sf_value), grid_n(),
+                      grid_info$max_dim_m / grid_n()))
+
+          neighbors_list_value <- .t("neighbors list", {
+            if (is_variable) variable_grid_neighbors(grid_sf_value, grid_info$lattice, allow_diagonal) else
+            build_neighbors_list(
+              grid_sf        = grid_sf_value,
+              allow_diagonal = allow_diagonal,
+              ncols_full     = grid_info$ncols_full,
+              inside_mask    = grid_info$inside_mask
+            )
+          })
+
+          cell_friction_raw_value <- .t("friction extract", {
+            extract_cell_friction_from_raster(
+              grid_sf = grid_sf_value, district_sf = district_sf_value,
+              friction_path = friction_path_value
+            )
+          })
+
+          cell_pop_value <- .t("population extract", {
+            extract_cell_population(grid_sf_value, u5_rast)
+          })
+          barrier_sf_value <- tryCatch(river_barrier(river_value, grid_sf_value), error = function(e) { cat('[river] not used:', conditionMessage(e), '\n'); NULL })
+          if (!is.null(barrier_sf_value) && nrow(barrier_sf_value) > 0) {
+            barrier_sf_value            <- safe_make_valid(barrier_sf_value)
+            barrier_crossing_list_value <- .t("barrier crossing matrix", {
+              build_barrier_crossing_matrix(
+                grid_sf = grid_sf_value, neighbors_list = neighbors_list_value,
+                barrier_lines_sf = barrier_sf_value
+              )
+            })
+          } else {
+            barrier_crossing_list_value <- NULL
+            cat("[timing] barrier crossing matrix        skipped (no river)\n")
+          }
+
+          if (!is.null(subdiv_lines_value) && nrow(subdiv_lines_value) > 0) {
+            subdiv_lines_value              <- safe_make_valid(subdiv_lines_value)
+            subdivision_crossing_list_value <- .t("subdivision crossing matrix", {
+              build_barrier_crossing_matrix(
+                grid_sf = grid_sf_value, neighbors_list = neighbors_list_value,
+                barrier_lines_sf = subdiv_lines_value
+              )
+            })
+            cat(sprintf("[health_area_gen] subdivision boundary penalty=%.2f | crossing pairs=%d\n",
+                        subdivision_boundary_penalty,
+                        sum(vapply(subdivision_crossing_list_value, length, integer(1)))))
+          } else {
+            subdivision_crossing_list_value <- NULL
+            cat("[timing] subdivision crossing matrix    skipped (no subdivisions)\n")
+          }
+
+          edge_list_value <- .t("edge list", {
+            if (is_variable) variable_grid_edge_list(grid_sf_value, grid_info$lattice) else
+            build_edge_list(
+              grid_sf_value, district_sf_value,
+              ncols_full  = grid_info$ncols_full,
+              inside_mask = grid_info$inside_mask
+            )
+          })
+          list(grid_info = grid_info, neighbors_list = neighbors_list_value, cell_friction_raw = cell_friction_raw_value,
+               cell_pop = cell_pop_value, barrier_crossing_list = barrier_crossing_list_value,
+               subdivision_crossing_list = subdivision_crossing_list_value, edge_list = edge_list_value)
+        })
+        .scene_cache_put(base_key, base)
+      }
+      grid_info <- base$grid_info; is_variable <- !is.null(grid_info$lattice); grid_sf_value <- grid_info$grid_sf
+      neighbors_list_value <- base$neighbors_list; cell_friction_raw_value <- base$cell_friction_raw
+      cell_pop_value <- base$cell_pop; barrier_crossing_list_value <- base$barrier_crossing_list
+      subdivision_crossing_list_value <- base$subdivision_crossing_list; edge_list_value <- base$edge_list
+
       # Distance-based friction blending from non-SIA facilities has been
       # removed here (v2) — it was confirmed to be an unintended
       # exploration, not the intended design. cell_friction_raw_value is
       # used as-is from the raster.
       facility_sf_value <- facility_seed_sf()
       
-      cell_pop_value <- .t("population extract", {
-        extract_cell_population(grid_sf_value, u5_rast)
-      })
       total_pop        <- sum(cell_pop_value, na.rm = TRUE)
       n_areas          <- if (!is.null(facility_sf_value) && nrow(facility_sf_value) > 0) nrow(facility_sf_value) else n_dfa
       target_pop_value <- if (total_pop > 0 && n_areas > 0) total_pop / n_areas else NULL
       
       cat(sprintf("[health_area_gen] total_pop=%.0f | n_areas=%d | target_pop=%.0f\n",
                   total_pop, n_areas, target_pop_value %||% 0))
-      
-      barrier_sf_value <- tryCatch(river_barrier(river(), grid_sf_value), error = function(e) { cat('[river] not used:', conditionMessage(e), '\n'); NULL })
-      if (!is.null(barrier_sf_value) && nrow(barrier_sf_value) > 0) {
-        barrier_sf_value            <- safe_make_valid(barrier_sf_value)
-        barrier_crossing_list_value <- .t("barrier crossing matrix", {
-          build_barrier_crossing_matrix(
-            grid_sf = grid_sf_value, neighbors_list = neighbors_list_value,
-            barrier_lines_sf = barrier_sf_value
-          )
-        })
-      } else {
-        barrier_crossing_list_value <- NULL
-        cat("[timing] barrier crossing matrix        skipped (no river)\n")
-      }
-      
-      subdiv_lines_value <- subdivision_lines_sf()
-      if (!is.null(subdiv_lines_value) && nrow(subdiv_lines_value) > 0) {
-        subdiv_lines_value              <- safe_make_valid(subdiv_lines_value)
-        subdivision_crossing_list_value <- .t("subdivision crossing matrix", {
-          build_barrier_crossing_matrix(
-            grid_sf = grid_sf_value, neighbors_list = neighbors_list_value,
-            barrier_lines_sf = subdiv_lines_value
-          )
-        })
-        cat(sprintf("[health_area_gen] subdivision boundary penalty=%.2f | crossing pairs=%d\n",
-                    subdivision_boundary_penalty,
-                    sum(vapply(subdivision_crossing_list_value, length, integer(1)))))
-      } else {
-        subdivision_crossing_list_value <- NULL
-        cat("[timing] subdivision crossing matrix    skipped (no subdivisions)\n")
-      }
       
       shared_pop_args <- list(
         cell_pop = cell_pop_value, target_pop = target_pop_value,
@@ -997,15 +1051,6 @@ initialHealthAreaGenerationServer <- function(
       
       seed_outputs <- build_seed_points_outputs(start_info$seeds_sf)
       grid_sf_value$u5_pop <- cell_pop_value
-      
-      edge_list_value <- .t("edge list", {
-        if (is_variable) variable_grid_edge_list(grid_sf_value, grid_info$lattice) else
-        build_edge_list(
-          grid_sf_value, district_sf_value,
-          ncols_full  = grid_info$ncols_full,
-          inside_mask = grid_info$inside_mask
-        )
-      })
       
       list(
         district_sf                  = district_sf_value,
