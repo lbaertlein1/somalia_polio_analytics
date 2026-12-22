@@ -11,22 +11,28 @@ teamAreaControlsUI <- function(id) {
                    style = 'font-size:11px;padding:0;height:24px;line-height:24px;')
     ),
 
-    # ── Instructions ──────────────────────────────────────────────────────────
-    uiOutput(ns('about_text_ui')),
+    # Instructions, folded away so Save and Submit stay in view on a laptop
+    # screen; the ? button above opens the full help.
+    tags$details(
+      class = 'controls-howto',
+      tags$summary(style = 'font-size:12px;color:#0f766e;cursor:pointer;margin-bottom:6px;', 'How to use this tab'),
+      # ── Instructions ──────────────────────────────────────────────────────────
+      uiOutput(ns('about_text_ui')),
 
-    tags$p(
-      style = 'font-size: 11px; color: #475569; line-height: 1.7; margin-bottom: 8px;',
-      tags$strong('Suggested approach:'),
-      tags$br(),
-      '1. Select a health area from the intro table\'s team-area drill-down.',
-      tags$br(),
-      '2. Confirm or adjust the population estimate and team count in the pop-up shown.',
-      tags$br(),
-      '3. Click and drag on the map to paint each team\'s territory.',
-      tags$br(),
-      '4. ', tags$strong('Save'), ' to confirm, then ', tags$strong('Submit'), ' when done.',
-      tags$br(),
-      '5. Use ', tags$strong('Refine Boundaries'), ' to smooth a team\'s edges once its cells are painted.'
+      tags$p(
+        style = 'font-size: 11px; color: #475569; line-height: 1.7; margin-bottom: 8px;',
+        tags$strong('Suggested approach:'),
+        tags$br(),
+        '1. Select a health area from the intro table\'s team-area drill-down.',
+        tags$br(),
+        '2. Confirm or adjust the population estimate and team count in the pop-up shown.',
+        tags$br(),
+        '3. Click and drag on the map to paint each team\'s territory.',
+        tags$br(),
+        '4. ', tags$strong('Save'), ' to confirm, then ', tags$strong('Submit'), ' when done.',
+        tags$br(),
+        '5. Use ', tags$strong('Refine Boundaries'), ' to smooth a team\'s edges once its cells are painted.'
+      )
     ),
 
     tags$hr(style = 'margin: 6px 0;'),

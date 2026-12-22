@@ -271,10 +271,12 @@ orientationTabServer <- function(
           '| xmax:', round(bbox[['xmax']], 3),
           '| ymin:', round(bbox[['ymin']], 3),
           '| ymax:', round(bbox[['ymax']], 3), '\n')
+      # 5% margin around the district, so its edge isn't on the map's edge
+      mx <- 0.05 * (bbox[['xmax']] - bbox[['xmin']]); my <- 0.05 * (bbox[['ymax']] - bbox[['ymin']])
       leaflet::leafletProxy('map', session = session) |>
         leaflet::fitBounds(
-          lng1 = bbox[['xmin']], lat1 = bbox[['ymin']],
-          lng2 = bbox[['xmax']], lat2 = bbox[['ymax']]
+          lng1 = bbox[['xmin']] - mx, lat1 = bbox[['ymin']] - my,
+          lng2 = bbox[['xmax']] + mx, lat2 = bbox[['ymax']] + my
         )
     }
     

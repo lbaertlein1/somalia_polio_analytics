@@ -22,16 +22,22 @@ campaignScopeControlsUI <- function(id) {
                    style = 'font-size:11px;padding:0;height:24px;line-height:24px;')
     ),
 
-    tags$p(
-      style = 'font-size: 11px; color: #475569; line-height: 1.7; margin-bottom: 8px;',
-      'Paint which parts of this district are actually in scope for this campaign. ',
-      'Everything left ', tags$strong('Out of Scope'), ' is excluded from facilities, health areas, ',
-      'and every population figure downstream.',
-      tags$br(), tags$br(),
-      tags$strong('Suggested approach:'), tags$br(),
-      '1. Pick "In Scope" or "Out of Scope" below, then click and drag on the map to paint.', tags$br(),
-      '2. ', tags$strong('Save'), ' to confirm, then ', tags$strong('Submit'), ' when done.', tags$br(),
-      '3. Use ', tags$strong('Refine Boundaries'), ' to smooth the edge once it\u2019s roughly painted.'
+    # Instructions, folded away so Save and Submit stay in view on a laptop
+    # screen; the ? button above opens the full help.
+    tags$details(
+      class = 'controls-howto',
+      tags$summary(style = 'font-size:12px;color:#0f766e;cursor:pointer;margin-bottom:6px;', 'How to use this tab'),
+      tags$p(
+        style = 'font-size: 11px; color: #475569; line-height: 1.7; margin-bottom: 8px;',
+        'Paint which parts of this district are actually in scope for this campaign. ',
+        'Everything left ', tags$strong('Out of Scope'), ' is excluded from facilities, health areas, ',
+        'and every population figure downstream.',
+        tags$br(), tags$br(),
+        tags$strong('Suggested approach:'), tags$br(),
+        '1. Pick "In Scope" or "Out of Scope" below, then click and drag on the map to paint.', tags$br(),
+        '2. ', tags$strong('Save'), ' to confirm, then ', tags$strong('Submit'), ' when done.', tags$br(),
+        '3. Use ', tags$strong('Refine Boundaries'), ' to smooth the edge once it\u2019s roughly painted.'
+      )
     ),
 
     tags$hr(style = 'margin: 6px 0;'),

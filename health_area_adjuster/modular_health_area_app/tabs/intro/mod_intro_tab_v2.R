@@ -1268,6 +1268,7 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
       }
       ha_names <- setdiff(unlist(current_ha$snap$dfa_names), c('Inaccessible', 'Unpopulated'))
       summary_df <- tryCatch(db_get_district_team_area_summary(pool, cid, district_name), error = function(e) NULL)
+      with_draft <- db_get_team_draft_health_areas(pool, cid, district_name)
 
       # Health area names go into the onclick JS as JSON string literals
       # (jsonlite-escaped) -- a name containing an apostrophe would
@@ -1279,7 +1280,8 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
         div(
           style = 'display:flex;justify-content:space-between;align-items:center;padding:8px 4px;border-bottom:1px solid #f1f5f9;',
           div(style = 'font-size:13px;color:#0f172a;', han,
-             if (has_current && team_on()) tags$span(style = 'color:#166534;font-size:11px;margin-left:6px;', '\u2713 published')),
+             if (has_current && team_on()) tags$span(style = 'color:#166534;font-size:11px;margin-left:6px;', '\u2713 published')
+             else if (han %in% with_draft && team_on()) tags$span(style = 'color:#64748b;font-size:11px;margin-left:6px;', 'draft')),
           div(style = 'display:flex;gap:6px;',
               tags$button(class = 'btn btn-default btn-xs', type = 'button', icon('pen'), 'Rename',
                           title = 'Rename this health area (boundaries are not changed)',
