@@ -144,6 +144,14 @@ app_ui <- function() {
             href = 'guide/index.html', target = '_blank',
             style = 'margin-left:auto; display:flex; align-items:center; gap:6px; font-size: 13px; color: #ffffff; text-decoration: none; white-space: nowrap; opacity: 0.85;',
             icon('book'), 'User Guide'
+          ),
+          # Sign out: the login lives only in this page's session (no cookie),
+          # so reloading the page returns to the sign-in screen. Unsent
+          # painting is saved as a draft before the page goes (paint-app.js).
+          tags$a(
+            id = 'header-signout-link', href = '#', onclick = 'location.reload(); return false;',
+            style = 'margin-left:18px; display:flex; align-items:center; gap:6px; font-size: 13px; color: #ffffff; text-decoration: none; white-space: nowrap; opacity: 0.85;',
+            icon('right-from-bracket'), 'Sign out'
           )
         ),
 

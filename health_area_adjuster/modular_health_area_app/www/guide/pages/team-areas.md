@@ -11,7 +11,7 @@ From the [Introduction](dashboard) tab, click the **Team Areas** button on the d
 ![The "choose a health area" modal listing Belet Weyne's four health areas, each with an Open button](images/team-areas-choose-health-area.png)
 <p class="img-caption">One health area = one team map. Pick which one you're working on.</p>
 
-Clicking **Open** on a health area brings up the same kind of version picker used on the [Introduction](dashboard) tab — **Continue with published** if a team map already exists for that health area, a dropdown of prior drafts, or **Start blank**. Before the map opens, you're shown a confirmation step for the population estimate and team count (see below), then **Continue** takes you into the map itself.
+Clicking **Open** on a health area brings up the same kind of version picker used on the [Introduction](dashboard) tab — **Continue with published** if a team map already exists for that health area, a dropdown of your drafts, or **Start a new blank map**. Before the map opens, you're shown a confirmation step for the population estimate and team count (see below), then **Continue** takes you into the map itself.
 
 ## How team allocation works
 

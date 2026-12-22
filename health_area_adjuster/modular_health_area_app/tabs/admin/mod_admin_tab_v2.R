@@ -387,6 +387,9 @@ adminTabServer <- function(id, districts_shp, username_r = reactive('admin')) {
         )
       })
 
+      cr <- campaigns_rv()
+      other_campaigns <- if (!is.null(cr) && nrow(cr)) { o <- cr[cr$campaign_id != cid, , drop = FALSE]; setNames(as.character(o$campaign_id), o$campaign_name) } else character(0)
+
       showModal(modalDialog(
         title = paste('Manage districts:', campaigns_rv()$campaign_name[match(cid, campaigns_rv()$campaign_id)]), size = 'l', easyClose = TRUE,
         footer = tagList(
@@ -406,9 +409,34 @@ adminTabServer <- function(id, districts_shp, username_r = reactive('admin')) {
                    value = tryCatch(db_get_data_source_url_campaign_specific(pool, 'campaign_extent_url', cid),
                                     error = function(e) '') %||% '')
         ),
+        if (length(other_campaigns)) div(
+          style = 'display:flex;align-items:flex-end;gap:8px;margin-bottom:8px;',
+          div(style = 'flex:0 0 320px;', selectInput(session$ns('copy_from_campaign'), 'Tick the districts of another campaign',
+                                                     choices = other_campaigns, width = '100%')),
+          div(style = 'margin-bottom:15px;', actionButton(session$ns('copy_districts_btn'), 'Tick', class = 'btn btn-default btn-sm'))
+        ),
         div(style = 'max-height:60vh;overflow-y:auto;', region_blocks)
       ))
     }
+
+    # Ticks (and sets Full/Partial for) the districts another campaign has;
+    # nothing is saved until Save.
+    observeEvent(input$copy_districts_btn, {
+      cid <- manage_districts_campaign_id(); req(!is.null(cid), nzchar(input$copy_from_campaign %||% ''))
+      src <- tryCatch(db_get_campaign_districts(pool, as.integer(input$copy_from_campaign)), error = function(e) NULL)
+      if (is.null(src) || !nrow(src)) { showNotification('That campaign has no districts.', type = 'warning', duration = 4); return() }
+      offered <- districts_shp_for_campaign(cid) |> sf::st_drop_geometry() |> dplyr::distinct(district_name) |> dplyr::pull(district_name)
+      hit <- src[src$district_name %in% offered, , drop = FALSE]
+      for (i in seq_len(nrow(hit))) {
+        key <- gsub('[^A-Za-z0-9]+', '_', hit$district_name[i])
+        updateCheckboxInput(session, paste0('manage_dist_', key), value = TRUE)
+        updateRadioButtons(session, paste0('manage_scope_', key), selected = if (identical(hit$mapping_scope[i], 'partial')) 'partial' else 'full')
+      }
+      miss <- setdiff(src$district_name, offered)
+      showNotification(paste0('Ticked ', nrow(hit), ' district(s).',
+                              if (length(miss)) paste0(' Not in this campaign\'s boundaries: ', paste(miss, collapse = ', '), '.') else '',
+                              ' Click Save to add them.'), type = 'message', duration = 8)
+    }, ignoreInit = TRUE)
 
     observeEvent(input$save_manage_districts, {
       cid <- manage_districts_campaign_id(); req(!is.null(cid))

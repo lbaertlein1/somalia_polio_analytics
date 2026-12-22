@@ -37,6 +37,7 @@ campaignScopeControlsUI <- function(id) {
     tags$hr(style = 'margin: 6px 0;'),
 
     div(
+      id = ns('brush_block'),   # painting only, hidden while refining
       style = paste0(
         'background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;',
         'padding:10px 12px;margin-bottom:10px;'
@@ -135,6 +136,7 @@ campaignScopeControlsServer <- function(id) {
 
     set_vertex_mode_ui <- function(in_vertex_mode) {
       vertex_mode_active(isTRUE(in_vertex_mode))
+      shinyjs::toggle(id = session$ns('brush_block'), asis = TRUE, condition = !isTRUE(in_vertex_mode))   # full id: called from the tab's own session
       if (isTRUE(in_vertex_mode)) {
         updateActionButton(session, 'refine_boundaries_btn', label = 'Back to Painting',
                             icon = icon('paintbrush'))

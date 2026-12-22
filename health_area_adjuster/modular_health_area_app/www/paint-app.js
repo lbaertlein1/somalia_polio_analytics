@@ -1759,6 +1759,7 @@ function getApp(msg) {
         this.map.on('baselayerchange', (e) => {
           this.currentBaseLayer = e.layer;
         });
+        this.map.on('zoomend moveend', () => this._declutterLabels());
 
         const container = this.map.getContainer();
 
@@ -2302,6 +2303,28 @@ function getApp(msg) {
           { epoch: this.paintEpoch, names: names, runs: runs.join(','), nonce: Date.now() }, { priority: 'event' });
       },
 
+      // Labels that would overlap others are hidden: coordination sites are
+      // kept first, then facilities, landmarks and settlements. Run after
+      // every zoom or pan, so zooming in brings hidden labels back.
+      _declutterLabels: function() {
+        if (!this.map) return;
+        clearTimeout(this._declutterTimer);
+        this._declutterTimer = setTimeout(() => {
+          const pane = this.map.getPane('tooltipPane'); if (!pane) return;
+          const order = ['dfa-tooltip', 'hf-label', 'landmark-label', 'idp-label'];
+          const rank = (el) => { const i = order.findIndex((c) => el.classList.contains(c)); return i < 0 ? order.length : i; };
+          const els = [...pane.querySelectorAll('.leaflet-tooltip')];
+          els.forEach((el) => { el.style.visibility = ''; });
+          els.sort((x, y) => rank(x) - rank(y));
+          const kept = [];
+          els.forEach((el) => {
+            const r = el.getBoundingClientRect(); if (!r.width) return;
+            if (kept.some((k) => r.left < k.right && r.right > k.left && r.top < k.bottom && r.bottom > k.top)) el.style.visibility = 'hidden';
+            else kept.push(r);
+          });
+        }, 60);
+      },
+
       _clockTime: function(ms) {
         const d = new Date(ms), t = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         return d.toDateString() === new Date().toDateString() ? t : d.toLocaleDateString([], { day: 'numeric', month: 'short' }) + ' ' + t;
@@ -2421,6 +2444,7 @@ function getApp(msg) {
         });
 
         this.seedLayer.addTo(this.map);
+        this._declutterLabels();
         this.bringPointLayersToFront();
       },
 
@@ -2472,6 +2496,7 @@ function getApp(msg) {
         });
 
         this.facilityLayer.addTo(this.map);
+        this._declutterLabels();
       },
 
       drawLandmarkPoints: function(landmarkPoints) {
@@ -2506,6 +2531,7 @@ function getApp(msg) {
         });
 
         this.landmarkLayer.addTo(this.map);
+        this._declutterLabels();
       },
 
       clearSettlementExtentsLayer: function() {
@@ -2657,6 +2683,7 @@ function getApp(msg) {
         });
 
         this.idpLayer.addTo(this.map);
+        this._declutterLabels();
         console.log('[idp_debug] drawIdpPoints finished | markers actually drawn=' + drawnCount +
                     ' | idpLayer on map=' + this.map.hasLayer(this.idpLayer));
       },

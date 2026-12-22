@@ -23,8 +23,8 @@ Either path leads to the same kind of choice:
 <p class="img-caption">Opened via a district's Health Areas or Team Areas button.</p>
 
 - **Continue with published** — the version currently published and live in the tool, shown with who published it and when.
-- **Continue a previous version** — pick a specific earlier draft from the dropdown (e.g. your own unpublished work) and resume it.
-- **Start blank** — begin from nothing, ignoring any existing version.
+- **Continue one of your drafts** — pick one of your own unpublished drafts from the dropdown and resume it (shown only when you have drafts).
+- **Start a new blank map** — begin from nothing, ignoring any existing version.
 - **Start from another campaign** (Health Areas only) — begin a new draft with that campaign's scope and coordination sites, and either its published health areas (**Saved boundaries**) or new ones drawn from where its teams worked (**Where teams went**). Only campaigns with the same district boundary are listed. See [Health Areas](health-areas).
 
 Picking one of these takes you into the corresponding tab — [Health Areas](health-areas) or [Team Areas](team-areas) — with that version loaded and ready to work on. Submitting there creates a new version rather than overwriting anything; it's an admin, from the [Admin](admin) panel, who decides which submitted version actually becomes "published."

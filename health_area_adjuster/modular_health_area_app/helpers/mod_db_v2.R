@@ -1161,6 +1161,17 @@ db_unshare_version <- function(pool, version_id) {
 #' The join's subquery columns are deliberately renamed (tav_district_name,
 #' not district_name) to avoid ambiguity against mapping_versions' own
 #' district_name/campaign_id in the unqualified .mv_meta_cols select list.
+#' Districts of a campaign with submitted health areas that are not
+#' published: the latest such version's submitter and date, per district.
+db_get_unpublished_health_areas <- function(pool, campaign_id) {
+  tryCatch(.db_query(pool, "
+    SELECT DISTINCT ON (district_name) district_name, COALESCE(submitted_by, owner_username) AS submitted_by, last_updated_at
+    FROM mapping_versions
+    WHERE campaign_id = ?c AND archived_at IS NULL AND is_shared = FALSE AND has_health_areas = TRUE
+    ORDER BY district_name, last_updated_at DESC", list(c = as.integer(campaign_id))),
+    error = function(e) { cat('[db] get_unpublished_health_areas error:', e$message, '\n'); NULL })
+}
+
 db_get_campaign_progress <- function(pool, campaign_id) {
   tryCatch(
     .db_query(pool, sprintf("

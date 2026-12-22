@@ -573,6 +573,7 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
       if (is.null(assigned) || nrow(assigned) == 0) return(NULL)
 
       progress <- tryCatch(db_get_campaign_progress(pool, cid), error = function(e) NULL)
+      waiting  <- db_get_unpublished_health_areas(pool, cid)
       lookup   <- region_lookup()
 
       rows <- lapply(assigned$district_name, function(dname) {
@@ -584,6 +585,9 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
         ha_published_by   <- NA_character_
         ha_published_at   <- as.POSIXct(NA)
         n_teams_mapped    <- 0L
+        w <- if (!is.null(waiting)) waiting[waiting$district_name == dname, , drop = FALSE] else NULL
+        submitted_by      <- if (!is.null(w) && nrow(w)) w$submitted_by[1] else NA_character_
+        submitted_at      <- if (!is.null(w) && nrow(w)) w$last_updated_at[1] else as.POSIXct(NA)
 
         if (has_current_ha) {
           dfa_names_parsed <- tryCatch(.from_json_vec_db(prog_row$dfa_names[1]), error = function(e) NULL)
@@ -598,6 +602,8 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
           district_name    = dname,
           region_name       = region,
           has_current_ha     = has_current_ha,
+          submitted_by       = submitted_by,
+          submitted_at       = submitted_at,
           n_health_areas       = n_health_areas,
           ha_published_by        = ha_published_by,
           ha_published_at          = ha_published_at,
@@ -989,6 +995,9 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
                   htmltools::htmlEscape(df$ha_published_by[i] %||% '', attribute = TRUE),
                   format(df$ha_published_at[i], '%d %b %Y'), df$n_health_areas[i],
                   format(df$ha_published_at[i], '%d %b'))
+          else if (!is.na(df$submitted_by[i]))
+            sprintf('<span class="intro-dist-muted" title="Submitted by %s, %s">Submitted, not published</span>',
+                    htmltools::htmlEscape(df$submitted_by[i], attribute = TRUE), format(df$submitted_at[i], '%d %b %Y'))
           else '<span class="intro-dist-muted">Not started</span>'
         ta_txt <- if (has_ha)
           sprintf('%d / %d', df$n_teams_mapped[i], df$n_health_areas[i])
@@ -1096,14 +1105,14 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
       }
 
       starts <- .campaign_starts(cid, district_name)
-      dropdown_choices <- c(setNames('__blank__', 'Start blank'))
+      dropdown_choices <- character(0)
       if (!is.null(own_drafts) && nrow(own_drafts) > 0) {
         draft_choices <- setNames(
           as.character(own_drafts$version_id),
           paste0('Your draft v', own_drafts$version_number,
                 ' (', format(own_drafts$last_updated_at, '%d %b %Y'), ')')
         )
-        dropdown_choices <- c(draft_choices, dropdown_choices)
+        dropdown_choices <- draft_choices
       }
 
       showModal(modalDialog(
@@ -1123,12 +1132,15 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
           div(style = 'font-size:12px;color:#64748b;margin-bottom:14px;',
              'No published health-area map for this district yet.')
         },
-        div(style = 'font-size:11px;color:#64748b;margin-bottom:6px;', 'Or continue a previous version'),
-        div(
-          style = 'display:flex;gap:6px;',
-          selectInput(ns('ha_pick_dropdown'), NULL, choices = dropdown_choices, width = '100%'),
-          actionButton(ns('ha_pick_dropdown_go'), 'Go', class = 'btn btn-default')
+        if (length(dropdown_choices)) tagList(
+          div(style = 'font-size:11px;color:#64748b;margin-bottom:6px;', 'Or continue one of your drafts'),
+          div(
+            style = 'display:flex;gap:6px;',
+            selectInput(ns('ha_pick_dropdown'), NULL, choices = dropdown_choices, width = '100%'),
+            actionButton(ns('ha_pick_dropdown_go'), 'Go', class = 'btn btn-default')
+          )
         ),
+        div(style = 'margin-top:6px;', actionButton(ns('ha_pick_blank'), 'Start a new blank map', class = 'btn btn-default btn-sm')),
         # Offered only for campaigns with the same district boundary
         if (length(starts)) div(
           style = 'border-top:1px solid #e2e8f0;margin-top:14px;padding-top:12px;',
@@ -1184,9 +1196,10 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
       }, once = TRUE)
     }, ignoreInit = TRUE)
 
-    observeEvent(input$ha_pick_dropdown_go, {
+    # A draft from the dropdown, or a new blank map ('__blank__').
+    .ha_pick <- function(choice) {
       dname <- picker_district(); req(!is.null(dname))
-      choice <- input$ha_pick_dropdown %||% ''
+      choice <- choice %||% ''
       req(nzchar(choice))
       # Captured as plain variables BEFORE onFlushed -- reactive
       # expressions (campaign_id(), username_r()) can't be called from
@@ -1226,7 +1239,9 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
         ))
       }
       }, once = TRUE)
-    }, ignoreInit = TRUE)
+    }
+    observeEvent(input$ha_pick_dropdown_go, .ha_pick(input$ha_pick_dropdown), ignoreInit = TRUE)
+    observeEvent(input$ha_pick_blank, .ha_pick('__blank__'), ignoreInit = TRUE)
 
     # ── Team Areas drill-down (two steps: health area, then version) ────────
     team_picker_district <- reactiveVal(NULL)
@@ -1349,14 +1364,14 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
         if (!is.null(current)) own_drafts <- own_drafts[own_drafts$team_version_id != current$team_version_id, , drop = FALSE]
       }
 
-      dropdown_choices <- c(setNames('__blank__', 'Start blank'))
+      dropdown_choices <- character(0)
       if (!is.null(own_drafts) && nrow(own_drafts) > 0) {
         draft_choices <- setNames(
           as.character(own_drafts$team_version_id),
           paste0('Your draft v', own_drafts$version_number,
                 ' (', format(own_drafts$last_updated_at, '%d %b %Y'), ')')
         )
-        dropdown_choices <- c(draft_choices, dropdown_choices)
+        dropdown_choices <- draft_choices
       }
 
       showModal(modalDialog(
@@ -1380,12 +1395,15 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
           div(style = 'font-size:12px;color:#64748b;margin-bottom:14px;',
              'No published team map for this health area yet.')
         },
-        div(style = 'font-size:11px;color:#64748b;margin-bottom:6px;', 'Or continue a previous version'),
-        div(
-          style = 'display:flex;gap:6px;',
-          selectInput(ns('team_pick_dropdown'), NULL, choices = dropdown_choices, width = '100%'),
-          actionButton(ns('team_pick_dropdown_go'), 'Go', class = 'btn btn-default')
-        )
+        if (length(dropdown_choices)) tagList(
+          div(style = 'font-size:11px;color:#64748b;margin-bottom:6px;', 'Or continue one of your drafts'),
+          div(
+            style = 'display:flex;gap:6px;',
+            selectInput(ns('team_pick_dropdown'), NULL, choices = dropdown_choices, width = '100%'),
+            actionButton(ns('team_pick_dropdown_go'), 'Go', class = 'btn btn-default')
+          )
+        ),
+        div(style = 'margin-top:6px;', actionButton(ns('team_pick_blank'), 'Start a new blank map', class = 'btn btn-default btn-sm'))
       ))
     }
 
@@ -1408,10 +1426,11 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
       }, once = TRUE)
     }, ignoreInit = TRUE)
 
-    observeEvent(input$team_pick_dropdown_go, {
+    # A draft from the dropdown, or a new blank map ('__blank__').
+    .team_pick <- function(choice) {
       dname <- team_picker_district(); han <- team_picker_ha_name()
       req(!is.null(dname), !is.null(han))
-      choice <- input$team_pick_dropdown %||% ''
+      choice <- choice %||% ''
       req(nzchar(choice))
       cid <- campaign_id()
       current_ha <- tryCatch(db_get_shared_version(pool, cid, dname), error = function(e) NULL)
@@ -1437,7 +1456,9 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
                           team_version_id = as.integer(choice), ts = Sys.time()))
       }
       }, once = TRUE)
-    }, ignoreInit = TRUE)
+    }
+    observeEvent(input$team_pick_dropdown_go, .team_pick(input$team_pick_dropdown), ignoreInit = TRUE)
+    observeEvent(input$team_pick_blank, .team_pick('__blank__'), ignoreInit = TRUE)
 
     # ── Public interface ──────────────────────────────────────────────────────
     list(

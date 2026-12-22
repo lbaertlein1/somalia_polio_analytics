@@ -32,10 +32,13 @@ healthAreaControlsUI <- function(id) {
     tags$hr(style = 'margin: 6px 0;'),
     
     # ── Starting map (how the first map is drawn) ─────────────────────────────
-    uiOutput(ns('starting_map_ui')),
+    # Starting map and brush: painting only, hidden while refining
+    # (set_vertex_mode_ui below).
+    div(id = ns('starting_map_block'), uiOutput(ns('starting_map_ui'))),
 
     # ── Brush size ────────────────────────────────────────────────────────────
     div(
+      id = ns('brush_block'),
       style = paste0(
         'background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;',
         'padding:10px 12px;margin-bottom:10px;'
@@ -230,6 +233,8 @@ healthAreaControlsServer <- function(id, campaign_id = reactive(NULL)) {
 
     set_vertex_mode_ui <- function(in_vertex_mode) {
       vertex_mode_active(isTRUE(in_vertex_mode))
+      shinyjs::toggle(id = session$ns('starting_map_block'), asis = TRUE, condition = !isTRUE(in_vertex_mode))   # full id: called from the tab's own session
+      shinyjs::toggle(id = session$ns('brush_block'), asis = TRUE, condition = !isTRUE(in_vertex_mode))   # full id: called from the tab's own session
       if (isTRUE(in_vertex_mode)) {
         updateActionButton(session, 'refine_boundaries_btn', label = 'Back to Painting',
                             icon = icon('paintbrush'))
