@@ -49,16 +49,12 @@ healthAreaTabServer <- function(
     # re-submitting the "areas" stage (the old behaviour).
     set_team_targets_fn     = NULL,
     # "Make current" support -- wired from server.R to
-    # healthAreaSession$make_current / healthAreaSession$is_locked_for_publish
-    # (mod_session_manager_v2.R). Both default to safe no-ops so a caller
-    # that doesn't pass them just never offers the prompt, rather than
-    # erroring. The lock is unconditional now (no admin bypass) -- the
-    # role check that used to gate this is gone; actor_role_r is passed
-    # through to make_current_fn only because db_publish_version() still
-    # accepts the parameter for backward compatibility, not because this
-    # tab makes any decision based on role anymore.
+    # healthAreaSession$make_current / healthAreaSession$plan_publish
+    # (mod_session_manager_v2.R). Without make_current_fn the prompt is
+    # never offered; without plan_publish_fn no team-map summary is shown
+    # (db_publish_version() then works the plan out itself).
     make_current_fn          = NULL,
-    is_locked_for_publish_r  = reactive(FALSE),
+    plan_publish_fn          = NULL,
     actor_role_r             = reactive('user'),
     # Context-only overlays, shown the same way subdivisions_r already
     # is -- see server.R's settlement_extents_rv / idp_context_rv.
@@ -1562,37 +1558,19 @@ healthAreaTabServer <- function(
       if (isTRUE(team_targets_after_submit())) .show_make_current_prompt() else removeModal()
     }, ignoreInit = TRUE)
     
-    # ── "Make current" prompt — shown right after a health-area submission,
-    # replacing the old standalone top-bar Publish button entirely. The
-    # lock is unconditional now (no admin override) -- a locked district
-    # always shows a plain explanation instead of an actionable prompt,
-    # regardless of who's looking at it. To publish a different
-    # health-area version, the current team-area version(s) have to be
-    # unshared first (District review in the Admin panel) -- a separate,
-    # explicit step, not something this prompt offers to do.
+    # ── "Make current" prompt -- shown right after a health-area submission.
+    # Published team maps no longer block publishing: the prompt lists what
+    # happens to them (kept, refitted to the new outlines, or unpublished
+    # to be redrawn; team_refit.R), and that same plan is applied with the
+    # publish.
+    publish_plan <- reactiveVal(NULL)
     .show_make_current_prompt <- function() {
       if (is.null(make_current_fn)) { removeModal(); return(invisible(NULL)) }
-      locked <- isTRUE(is_locked_for_publish_r())
-      
-      if (locked) {
-        showModal(modalDialog(
-          title = 'Health areas submitted', size = 's', easyClose = TRUE, footer = modalButton('Done'),
-          div(
-            style = 'font-size:13px;color:#475569;line-height:1.6;',
-            tags$p(tags$strong('This district is locked.')),
-            tags$p(
-              'At least one health area already has a published team-area map. To publish a ',
-              'different health-area version, the published team-area version(s) must ',
-              'first be unshared (District review, in the Admin panel). Your submission is saved ',
-              'and can still be reviewed or built on.'
-            )
-          )
-        ))
-        return(invisible(NULL))
-      }
-      
+      plan <- if (is.function(plan_publish_fn)) tryCatch(plan_publish_fn(), error = function(e) {
+        cat('[health_area] team map check failed:', conditionMessage(e), '\n'); NULL }) else NULL
+      publish_plan(plan)
       showModal(modalDialog(
-        title = 'Health areas submitted', size = 's', easyClose = FALSE,
+        title = 'Health areas submitted', size = if (is.null(team_plan_summary_ui(plan))) 's' else 'm', easyClose = FALSE,
         footer = tagList(
           actionButton(session$ns('make_current_skip'), 'Not now', class = 'btn btn-default'),
           actionButton(session$ns('make_current_confirm'), 'Publish', class = 'btn btn-primary')
@@ -1600,16 +1578,18 @@ healthAreaTabServer <- function(
         div(
           style = 'font-size:13px;color:#475569;line-height:1.6;',
           tags$p('Publish this submission as ', tags$strong(paste0(district() %||% 'this district', "'s")),
-                 'health area map?')
+                 'health area map?'),
+          team_plan_summary_ui(plan)
         )
       ))
     }
     
-    observeEvent(input$make_current_skip, { removeModal() }, ignoreInit = TRUE)
+    observeEvent(input$make_current_skip, { publish_plan(NULL); removeModal() }, ignoreInit = TRUE)
     
     observeEvent(input$make_current_confirm, {
       removeModal()
-      if (!is.null(make_current_fn)) make_current_fn(actor_role = actor_role_r() %||% 'user')
+      if (!is.null(make_current_fn)) make_current_fn(actor_role = actor_role_r() %||% 'user', team_plan = publish_plan())
+      publish_plan(NULL)
     }, ignoreInit = TRUE)
     
     # team_targets, once restored from the DB, needs unwrapping: .from_json_db()

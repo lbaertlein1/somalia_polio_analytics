@@ -43,7 +43,17 @@ Once saved, a painted **Inaccessible** area shows filled and outlined in red on 
 
 ## Submitting
 
-**Submit Health Areas** saves boundaries to the database. Submitting creates a new **version** of this district's health areas — older versions stay in history, and an admin can review or roll back to a prior version if needed. Once submitted, a health area's boundary is locked for [Team Areas](team-areas) to be based on.
+**Submit Health Areas** saves boundaries to the database. Submitting creates a new **version** of this district's health areas — older versions stay in history, and an admin can review or roll back to a prior version if needed. Health areas can be changed and published again at any time, also after team areas have been published.
+
+## Publishing when team areas exist
+
+Before publishing, the tool lists what happens to each published team map in the district:
+
+- **Unchanged** health areas (or only renamed) keep their team map as it is.
+- If a health area's outline changed a little (less than 10% of its area), its team areas are fitted to the new outline and stay published: ground outside the new outline is dropped and new ground goes to the neighbouring team area. If that would take more than a quarter of any team area, the map is unpublished instead.
+- If the outline changed more, or the health area was split, merged or removed, its team map is unpublished and kept as a draft, to be redrawn on [Team Areas](team-areas).
+
+Everything is applied together when you click **Publish**.
 
 ## Team Planning Targets
 

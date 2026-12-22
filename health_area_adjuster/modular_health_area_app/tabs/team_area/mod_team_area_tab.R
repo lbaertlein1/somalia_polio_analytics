@@ -1165,8 +1165,13 @@ teamAreaTabServer <- function(
       team_grid_fixed_rv(list(fixed = FALSE, spec = NULL))
     }, ignoreInit = TRUE)
 
+    # A stored map with team outlines but no painting: a team map refitted
+    # when its health area was published again (team_refit.R).
+    .has_layout <- function(snap) length(snap$current_team_assignments) > 0 ||
+      (inherits(snap$smoothed_team_sf %||% snap$saved_team_sf, 'sf') && nrow(snap$smoothed_team_sf %||% snap$saved_team_sf) > 0)
+
     .apply_restore <- function(snap) {
-      if (is.null(snap$current_team_assignments) || is.null(rv$grid_sf)) return(invisible(NULL))
+      if (!.has_layout(snap) || is.null(rv$grid_sf)) return(invisible(NULL))
       rv$from_tracks <- NULL   # a saved map: how it was first drawn isn't stored
       ids <- as.character(rv$grid_sf$cell_id)
       by_id <- vapply(ids, function(id) {
@@ -1184,7 +1189,7 @@ teamAreaTabServer <- function(
       from_shapes <- if (!is.null(shapes) && inherits(shapes, 'sf') && nrow(shapes) > 0)
         tryCatch(team_assignments_from_shapes(rv$grid_sf, shapes), error = function(e) NULL) else NULL
       ok <- !is.na(by_id) & !is.na(from_shapes %||% NA)
-      fits <- length(snap$current_team_assignments) == length(ids) &&
+      fits <- length(snap$current_team_assignments) == length(ids) && length(ids) > 0 &&
         (is.null(from_shapes) || (any(ok) && mean(by_id[ok] == from_shapes[ok]) >= 0.7))
       asg <- if (!fits && !is.null(from_shapes)) {
         cat('[team_area] stored painting did not fit the grid -- rebuilt from the saved team boundaries\n')
@@ -1213,7 +1218,7 @@ teamAreaTabServer <- function(
       # A saved layout opens on the grid it was drawn on (NULL = standard
       # grid, every layout saved before the variable grid). If that isn't
       # the grid on the map, wait for the scene to rebuild on it.
-      if (!is.null(snap$current_team_assignments) && length(snap$current_team_assignments) > 0) {
+      if (.has_layout(snap)) {
         want <- snap$paint_grid_spec
         team_grid_fixed_rv(list(fixed = TRUE, spec = want))   # no-op when unchanged
         if (!is.null(rv$grid_sf) && !identical(grid_spec_sig(want), grid_spec_sig(rv$grid_spec))) {

@@ -520,8 +520,8 @@ main_app_server <- function(input, output, session, auth) {
     scope_pop_r              = scope_pop_r,
     set_scope_population_fn  = set_scope_population,
     set_team_targets_fn      = function(team_targets) health_area_session$set_team_targets(team_targets),
-    make_current_fn          = function(actor_role) health_area_session$make_current(actor_role = actor_role),
-    is_locked_for_publish_r  = health_area_session$is_locked_for_publish,
+    make_current_fn          = function(actor_role, team_plan = NULL) health_area_session$make_current(actor_role = actor_role, team_plan = team_plan),
+    plan_publish_fn          = health_area_session$plan_publish,
     actor_role_r             = actor_role_r,
     draft_key_r              = draft_key('areas', health_area_session$version_id)
   )

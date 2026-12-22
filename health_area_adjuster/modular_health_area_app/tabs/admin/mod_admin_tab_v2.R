@@ -876,9 +876,30 @@ adminTabServer <- function(id, districts_shp, username_r = reactive('admin')) {
                     options = list(dom = 'ft', pageLength = 200, scrollX = TRUE))
     })
 
+    # Publishing a health-area version here shows the same summary as the
+    # Health Areas tab of what happens to the district's published team maps
+    # (team_refit.R), and applies that plan when confirmed.
+    ha_publish_pending <- reactiveVal(NULL)
     observeEvent(input$ha_make_current_row, {
+      vid <- as.integer(input$ha_make_current_row)
+      plan <- tryCatch(withProgress(message = 'Checking team maps', value = 0,
+        plan_team_refit(pool, vid, progress = function(i, n) setProgress(i / n))),
+        error = function(e) { showNotification(paste('Failed:', e$message), type = 'error', duration = 6); NULL })
+      req(!is.null(plan))
+      ha_publish_pending(list(version_id = vid, plan = plan))
+      showModal(modalDialog(
+        title = 'Publish this health-area version?', size = if (is.null(team_plan_summary_ui(plan))) 's' else 'm', easyClose = TRUE,
+        footer = tagList(modalButton('Cancel'), actionButton(session$ns('confirm_ha_make_current'), 'Publish', class = 'btn btn-primary')),
+        div(style = 'font-size:13px;color:#475569;line-height:1.6;',
+            tags$p('It replaces the currently published health areas for this district.'),
+            team_plan_summary_ui(plan))
+      ))
+    }, ignoreInit = TRUE)
+
+    observeEvent(input$confirm_ha_make_current, {
+      p <- ha_publish_pending(); req(!is.null(p)); removeModal(); ha_publish_pending(NULL)
       tryCatch({
-        db_publish_version(pool, input$ha_make_current_row, actor_role = 'admin')
+        db_publish_version(pool, p$version_id, actor_role = 'admin', team_plan = p$plan, actor = current_user())
         refresh_review(); refresh_progress()
         showNotification('Published health-area version.', type = 'message', duration = 3)
       }, error = function(e) showNotification(paste('Failed:', e$message), type = 'error', duration = 6))

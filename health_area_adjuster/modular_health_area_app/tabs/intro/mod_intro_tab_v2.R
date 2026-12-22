@@ -584,7 +584,6 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
         ha_published_by   <- NA_character_
         ha_published_at   <- as.POSIXct(NA)
         n_teams_mapped    <- 0L
-        locked            <- FALSE
 
         if (has_current_ha) {
           dfa_names_parsed <- tryCatch(.from_json_vec_db(prog_row$dfa_names[1]), error = function(e) NULL)
@@ -593,7 +592,6 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
           ha_published_by  <- prog_row$submitted_by[1] %||% prog_row$owner_username[1]
           ha_published_at  <- prog_row$shared_at[1]
           n_teams_mapped   <- as.integer(prog_row$team_areas_mapped_count[1] %||% 0L)
-          locked           <- isTRUE(tryCatch(db_district_has_locked_team_areas(pool, cid, dname), error = function(e) FALSE))
         }
 
         data.frame(
@@ -604,7 +602,6 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
           ha_published_by        = ha_published_by,
           ha_published_at          = ha_published_at,
           n_teams_mapped              = n_teams_mapped,
-          locked                        = locked,
           stringsAsFactors = FALSE
         )
       })
@@ -994,8 +991,7 @@ introTabServer <- function(id, districts_shp, username_r, active_tab) {
                   format(df$ha_published_at[i], '%d %b'))
           else '<span class="intro-dist-muted">Not started</span>'
         ta_txt <- if (has_ha)
-          sprintf('%d / %d%s', df$n_teams_mapped[i], df$n_health_areas[i],
-                  if (isTRUE(df$locked[i])) ' <span title="Team areas locked">\U0001F512</span>' else '')
+          sprintf('%d / %d', df$n_teams_mapped[i], df$n_health_areas[i])
           else '<span class="intro-dist-muted">\u2013</span>'
         # Sort keys for introSortDistricts(): -1 = not started, so those
         # sort below every district that has something published.

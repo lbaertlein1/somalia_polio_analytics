@@ -60,7 +60,7 @@ After that, you're asked whether to publish this version as the health area's ac
 ![The "Team areas submitted" dialog asking "Set this submission as Hiran Regional Hospital's published team map?" with Not now and Set as published buttons](images/team-areas-set-as-current.png)
 <p class="img-caption">Submitting saves the draft either way — Set as published is what actually publishes it.</p>
 
-- **Set as published** — publishes this version as the health area's active team map. This is also what triggers the 🔒 **locked** indicator on the [Introduction](dashboard) tab, since a published team map locks its parent health-area boundary against being swapped for a different version.
+- **Set as published** — publishes this version as the health area's active team map. If the health areas are later published again, a team map is kept, fitted to the new outline or unpublished, depending on how much its health area changed (see [Health Areas](health-areas)).
 - **Not now** — the submission is still saved as a draft you (or someone else) can pick up later from the version picker, but it doesn't become the active team map yet.
 
 Each health area has its own independent team-area version history, separate from every other health area in the district.

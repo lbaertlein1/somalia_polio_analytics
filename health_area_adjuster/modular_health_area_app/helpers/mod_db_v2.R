@@ -29,13 +29,9 @@
 #     Team areas can ONLY ever be drawn against a district's CURRENT
 #     health-area version — no branch/carry-forward choice at that level,
 #     unlike mapping_versions. See db_create_team_area_draft().
-#   - LOCKING: once any health area in a district has a current
-#     (is_shared=TRUE) team-area version, db_publish_version() refuses
-#     UNCONDITIONALLY for the WHOLE district — no admin override. To
-#     publish a different health-area version, the current team-area
-#     version(s) must first be unshared (db_unshare_team_area_version()),
-#     an explicit admin action, not an automatic swap. See
-#     db_district_has_locked_team_areas().
+#   - PUBLISHING HEALTH AREAS AGAIN: published team maps are kept, renamed,
+#     refitted to the new outlines or unpublished in the same transaction
+#     (plan_team_refit() / .apply_team_plan() in team_refit.R).
 #   - STALENESS: a team-area version is stale when its
 #     based_on_health_area_version_id no longer matches the district's
 #     current shared mapping_versions.version_id. Checked uniformly for
@@ -1075,21 +1071,17 @@ db_refresh_snapshot <- function(pool, version_id, odk_sf = NULL, app_sf = NULL,
 #' same pair. Never mutates the version being published beyond its share
 #' flag/timestamp.
 #'
-#' Refuses UNCONDITIONALLY when the district is locked (see
-#' db_district_has_locked_team_areas()) — no admin override. Publishing a
-#' different health-area version while any team-area version is current
-#' would leave that team-area work pinned to a boundary nobody can see or
-#' reach anymore. To publish a different health-area version, the current
-#' team-area version(s) must first be unshared (an explicit admin action,
-#' not something this function does automatically). The lock check runs
-#' on the SAME connection already checked out for this transaction (not
-#' via db_district_has_locked_team_areas(), which checks out its own) —
-#' avoids holding two pool connections for one publish call.
+#' Published team maps in the district are kept, renamed, refitted or
+#' unpublished in the same transaction, following `team_plan` from
+#' plan_team_refit() (team_refit.R) -- the plan the user was shown. Without
+#' one it is worked out here first. If the published health-area version or
+#' the published team maps changed since the plan was made, nothing is
+#' written and the caller is asked to publish again.
 #'
-#' actor_role is accepted but no longer changes this function's
-#' behavior — kept only so existing callers that still pass it don't need
-#' to change.
-db_publish_version <- function(pool, version_id, actor_role = 'user') {
+#' actor: username recorded as submitted_by on refitted team maps.
+#' actor_role is accepted but doesn't change anything (older callers pass it).
+db_publish_version <- function(pool, version_id, actor_role = 'user', team_plan = NULL, actor = NULL) {
+  team_plan <- team_plan %||% plan_team_refit(pool, version_id)
   conn <- pool::poolCheckout(pool)
   on.exit(pool::poolReturn(conn))
 
@@ -1101,21 +1093,13 @@ db_publish_version <- function(pool, version_id, actor_role = 'user') {
       list(as.integer(version_id)))
     if (nrow(target) == 0) stop('version not found')
 
-    # Campaigns with team areas off are never locked.
-    locked <- DBI::dbGetQuery(conn, paste0("
-      SELECT 1 FROM team_area_versions t JOIN campaigns c ON c.campaign_id = t.campaign_id
-      WHERE t.campaign_id = $1 AND t.district_name = $2
-        AND t.is_shared = TRUE AND t.archived_at IS NULL
-        AND ", .TEAM_AREAS_ON_SQL, "
-      LIMIT 1
-    "), list(target$campaign_id[1], target$district_name[1]))
-    if (nrow(locked) > 0) {
-      stop(paste0(
-        'This district is locked: at least one health area has a published team-area map. ',
-        'Unshare the current team-area version(s) first (District review in the Admin panel) ',
-        'before publishing a different health-area version.'
-      ))
-    }
+    cur <- DBI::dbGetQuery(conn, "SELECT version_id FROM mapping_versions
+      WHERE district_name = $1 AND campaign_id = $2 AND is_shared = TRUE AND archived_at IS NULL",
+      list(target$district_name[1], target$campaign_id[1]))$version_id
+    if (!identical(as.integer(cur[1]), as.integer(team_plan$from_version_id)) &&
+        !(length(cur) == 0 && is.na(team_plan$from_version_id)))
+      stop('The published health areas changed while you were reviewing. Please publish again.')
+    .apply_team_plan(conn, team_plan, actor)
 
     # Unshare whatever is currently shared for this district+campaign
     DBI::dbExecute(conn, "
@@ -1140,34 +1124,6 @@ db_publish_version <- function(pool, version_id, actor_role = 'user') {
     stop(e)
   })
 }
-
-#' Whether ANY health area in this (district, campaign) has a current
-#' (is_shared=TRUE, not archived) team-area version — the trigger for
-#' locking the health-area track against regular-user publishing. Standalone,
-#' pool-level version (its own connection checkout) for callers outside an
-#' open transaction — e.g. the submit-flow UI checking whether to even show
-#' a "make current" option, before the user has clicked anything.
-#' db_publish_version() does its own equivalent check inline instead of
-#' calling this, to avoid holding two pool connections for one publish call.
-#'
-#' Deliberately district-wide, not per-health-area: promoting a different
-#' health-area version could invalidate team-area work downstream even for
-#' health areas whose own shape didn't change, so every health area in the
-#' district locks together, not just the one(s) with current team areas.
-db_district_has_locked_team_areas <- function(pool, campaign_id, district_name) {
-  row <- tryCatch(
-    .db_query(pool, paste0("
-      SELECT 1 AS x FROM team_area_versions t JOIN campaigns c ON c.campaign_id = t.campaign_id
-      WHERE t.campaign_id = ?c AND t.district_name = ?d
-        AND t.is_shared = TRUE AND t.archived_at IS NULL
-        AND ", .TEAM_AREAS_ON_SQL, "
-      LIMIT 1
-    "), list(c = as.integer(campaign_id), d = district_name)),
-    error = function(e) { cat('[db] district_has_locked_team_areas error:', e$message, '\n'); NULL }
-  )
-  !is.null(row) && nrow(row) > 0
-}
-
 
 # =============================================================================
 # SECTION 9: Archive / delete / unshare  (admin)

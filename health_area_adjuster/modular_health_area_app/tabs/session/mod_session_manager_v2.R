@@ -134,16 +134,14 @@ healthAreaSessionServer <- function(id, username_r, district_r, campaign_id_r) {
       })
     }
 
-    # "Make current" — called from the submit-flow prompt in
-    # mod_health_area_tab.R, not a persistent toolbar button. actor_role
-    # determines whether the district-wide team-area lock applies (see
-    # db_publish_version() / db_district_has_locked_team_areas() in
-    # mod_db_v2.R) — the caller is responsible for passing the actual
-    # logged-in user's role, never hardcoding 'admin'.
-    make_current <- function(actor_role = 'user') {
+    # "Make current" -- called from the submit-flow prompt in
+    # mod_health_area_tab.R, not a persistent toolbar button. team_plan is
+    # what plan_publish() showed the user (published team maps kept,
+    # refitted or unpublished; team_refit.R).
+    make_current <- function(actor_role = 'user', team_plan = NULL) {
       req(!is.null(rv$version_id))
       tryCatch({
-        db_publish_version(pool, rv$version_id, actor_role = actor_role)
+        db_publish_version(pool, rv$version_id, actor_role = actor_role, team_plan = team_plan, actor = username_r())
         rv$is_shared <- TRUE
         showNotification("Published as this district's current health area map.",
                          type = 'message', duration = 3)
@@ -215,14 +213,13 @@ healthAreaSessionServer <- function(id, username_r, district_r, campaign_id_r) {
       set_scope_population = set_scope_population,
       set_team_targets     = set_team_targets,
 
-      # For the submit-flow prompt to decide, BEFORE offering "make
-      # current", whether to show it plainly or show the locked
-      # explanation instead. Cheap, standalone check (own pool checkout) —
-      # safe to call from a renderUI without an open transaction.
-      is_locked_for_publish = reactive({
-        req(!is.null(district_r()), !is.null(campaign_id_r()))
-        isTRUE(db_district_has_locked_team_areas(pool, campaign_id_r(), district_r()))
-      })
+      # What publishing the open version would do to the district's
+      # published team maps, for the summary shown before publishing.
+      plan_publish = function() {
+        req(!is.null(rv$version_id))
+        withProgress(message = 'Checking team maps', value = 0,
+          plan_team_refit(pool, rv$version_id, progress = function(i, n) setProgress(i / n)))
+      }
     )
   })
 }

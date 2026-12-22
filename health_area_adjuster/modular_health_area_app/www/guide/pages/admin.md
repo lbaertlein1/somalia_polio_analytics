@@ -50,7 +50,7 @@ The modal shows:
   - **Owner** — who created that version.
   - **Published** — whether this is the version currently published and live in the tool.
   - **Publish** — publishes this version instead, replacing whichever one was published. Only shown on versions that aren't already published.
-  - **Unshare** — un-publishes the published version, taking it back out of "published" status without deleting it. This is the action needed before a different health-area version can be published for a district whose team areas are locked (see the 🔒 locked indicator on [Introduction](dashboard)) — unsharing first, then publishing the new version, avoids orphaning team-area work built on the old boundary.
+  - **Unshare** — un-publishes the published version, taking it back out of "published" status without deleting it. Publishing a different health-area version shows the same summary as on [Health Areas](health-areas) of what happens to the district's published team maps (kept, fitted to the new outlines, or unpublished to be redrawn).
   - **Archive** — retires a version so it's no longer offered in the version picker, without deleting its data outright.
 - Full team-area version history, broken out by health area, with the same Owner/Published/Publish/Unshare/Archive controls.
 

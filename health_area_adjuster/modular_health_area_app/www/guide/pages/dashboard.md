@@ -29,9 +29,3 @@ Either path leads to the same kind of choice:
 
 Picking one of these takes you into the corresponding tab — [Health Areas](health-areas) or [Team Areas](team-areas) — with that version loaded and ready to work on. Submitting there creates a new version rather than overwriting anything; it's an admin, from the [Admin](admin) panel, who decides which submitted version actually becomes "published."
 
-## Locked
-
-A **🔒 locked** label next to a health-area count means at least one team area has been published for that district. While that's true, the health-area boundaries themselves are locked — a different health-area version can't be published without an admin first explicitly un-sharing the team-area work, since that would otherwise orphan team areas built on a boundary that no longer exists (see [Admin](admin) for how that's un-done).
-
-![A district row showing "1 of 4 health areas · locked" under Team Areas](images/dashboard-locked-indicator.png)
-<p class="img-caption">Hodan's Team Areas column shows the locked indicator — one health area already has a published team area.</p>
