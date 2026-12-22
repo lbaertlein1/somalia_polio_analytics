@@ -73,6 +73,68 @@
   s <- .be_polys(sf::st_difference(g, op)); s[as.numeric(sf::st_area(s)) > min_m2]
 }
 
+# Zero-width spikes: an outline that runs out along a line and comes straight
+# back (often along a neighbour's border). They have no area, so the area-based
+# clean-up above can't see them, but GIS software draws them as long lines
+# leaving the area. A point is a spike tip when the outline reverses there and
+# the next point lies within `tol` metres of the line it came in on. Tips are
+# dropped (repeatedly, so long spikes made of several points go too); no other
+# point moves, so neighbours still share exactly the same border points.
+# p: ring as a coordinate matrix (first row = last row), planar metres.
+.be_despike_ring <- function(p, tol = 0.5) {
+  p <- unname(p[-nrow(p), 1:2, drop = FALSE])
+  repeat {
+    n <- nrow(p); if (n < 3) return(NULL)
+    prev <- c(n, seq_len(n - 1))
+    d <- rowSums(abs(p - p[prev, , drop = FALSE])) > 0            # drop repeated points
+    if (!all(d)) { p <- p[d, , drop = FALSE]; next }
+    u <- p - p[prev, , drop = FALSE]; v <- p[c(2:n, 1), , drop = FALSE] - p
+    tip <- rowSums(u * v) < 0 & abs(u[, 1] * v[, 2] - u[, 2] * v[, 1]) / sqrt(rowSums(u^2)) < tol
+    if (!any(tip)) break
+    one <- tip & !tip[prev]; if (!any(one)) one <- seq_len(n) == which(tip)[1]  # not two neighbours at once
+    p <- p[!one, , drop = FALSE]
+  }
+  if (nrow(p) < 3) return(NULL)
+  rbind(p, p[1, ])
+}
+
+# .be_despike_ring() on every ring of a planar sfc; returns MULTIPOLYGONs, and
+# repairs any shape the removal left touching itself.
+.be_despike <- function(g, tol = 0.5) {
+  crs <- sf::st_crs(g)
+  out <- lapply(g, function(x) {
+    polys <- if (inherits(x, 'POLYGON')) list(unclass(x)) else if (inherits(x, 'MULTIPOLYGON')) unclass(x) else return(sf::st_multipolygon())
+    polys <- lapply(polys, function(rings) {
+      r <- lapply(rings, .be_despike_ring, tol = tol)
+      if (!length(r) || is.null(r[[1]])) return(NULL)
+      r[!vapply(r, is.null, logical(1))]
+    })
+    polys <- Filter(Negate(is.null), polys)
+    if (length(polys)) sf::st_multipolygon(polys) else sf::st_multipolygon()
+  })
+  g <- sf::st_sfc(out, crs = crs)
+  bad <- which(!sf::st_is_empty(g) & !(sf::st_is_valid(g) %in% TRUE))
+  for (i in bad) { f <- .be_union(.be_polys(g[i])); g[i] <- if (inherits(f[[1]], 'POLYGON')) sf::st_multipolygon(list(unclass(f[[1]]))) else f[[1]] }
+  g
+}
+
+#' Zero-width spikes removed from any sf/sfc of polygons (any CRS; the work is
+#' done in local UTM metres). Attributes and CRS are kept. Used on exports, so
+#' stored maps drawn before this clean-up existed come out without spikes.
+#' tol = 3 m here (older maps have spikes whose two legs are up to a few metres
+#' apart; nothing that narrow is a real part of an area). Inside
+#' clean_boundaries() it stays 0.5 m, which removes all its own spikes without
+#' opening gaps between neighbours.
+despike_polygons <- function(x, tol = 3) {
+  if (is.null(x) || !length(sf::st_geometry(x))) return(x)
+  old_s2 <- suppressMessages(sf::sf_use_s2(FALSE)); on.exit(suppressMessages(sf::sf_use_s2(old_s2)))
+  g <- sf::st_geometry(x); crs0 <- sf::st_crs(g)
+  ctr <- colMeans(matrix(sf::st_bbox(sf::st_transform(g, 4326)), 2, byrow = TRUE))
+  utm <- (if (ctr[2] < 0) 32700L else 32600L) + as.integer(floor((ctr[1] + 180) / 6) + 1)
+  g <- sf::st_transform(.be_despike(sf::st_transform(g, utm), tol), crs0)
+  if (inherits(x, 'sf')) { sf::st_geometry(x) <- g; x } else g
+}
+
 #' x: sf with one row per area; canvas: sf/sfc the areas must fill;
 #' river: optional, from river_for() (helpers/rivers.R).
 #' sites: optional sf points with column `name` = the area they belong to.
@@ -95,7 +157,8 @@ clean_boundaries <- function(x, canvas, name_col = 'dfa_name', sites = NULL,
     if (length(res$extra)) res <- .be_assign(res$extra, out, nm, pts, scattered, stray_max, split = FALSE, rv = rv)
 
     # Long edges bow slightly on the sphere; add points on the shared lines only if needed
-    build <- function(f, own) { g <- do.call(c, lapply(seq_along(nm), function(k) .be_union(f[own == k]))); sf::st_crs(g) <- crs; sf::st_transform(g, 4326) }
+    # (Joining an area's pieces can leave zero-width spikes; they are removed here.)
+    build <- function(f, own) { g <- .be_despike(do.call(c, lapply(seq_along(nm), function(k) .be_union(f[own == k])))); sf::st_crs(g) <- crs; sf::st_transform(g, 4326) }
     g4 <- build(res$f, res$own)
     ok <- function(g) all(sf::st_is_valid(g) %in% TRUE) && all(s2::s2_is_valid(g))
     for (step in c(500, 100, 25)) { if (ok(g4)) break

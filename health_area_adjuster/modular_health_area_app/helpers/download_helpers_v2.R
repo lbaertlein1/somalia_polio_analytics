@@ -337,9 +337,13 @@
   .export_valid(sf::st_sf(sf::st_drop_geometry(g)[i, , drop = FALSE], geometry = sf::st_geometry(out)))
 }
 
-#' Valid polygons only (on the plane and on the sphere), nothing empty.
+#' Valid polygons only (on the plane and on the sphere), nothing empty, and no
+#' zero-width spikes (despike_polygons(), boundary_engine.R): maps stored
+#' before that clean-up existed have outlines that run out along a line and
+#' back, which GIS software draws as long lines leaving the area.
 .export_valid <- function(x) {
   if (is.null(x) || !nrow(x)) return(x)
+  x <- tryCatch(suppressMessages(suppressWarnings(despike_polygons(x))), error = function(e) x)
   x <- tryCatch(suppressMessages(suppressWarnings(s2_repair_polygons(x))), error = function(e) suppressWarnings(sf::st_make_valid(x)))
   x[!sf::st_is_empty(x), , drop = FALSE]
 }
@@ -428,7 +432,7 @@ build_district_download_v2 <- function(file, district_name, zone = '', region = 
   # Prefer smoothed/presentation geometry for exports — raw grid-stepped
   # polygons look unprofessional outside the app; fall back to raw if no
   # smoothed geometry was generated yet (e.g. version never submitted).
-  ha_sf <- snap$smoothed_dfa_sf %||% snap$saved_dfa_sf
+  ha_sf <- .export_valid(snap$smoothed_dfa_sf %||% snap$saved_dfa_sf)
   # Computed-at-submit WorldPop per health area (mapping_versions.dfa_
   # worldpop_pop) -- read here so .build_health_area_summary_table()
   # can use it instead of re-extracting from the raster.
@@ -695,7 +699,7 @@ build_campaign_download_v2 <- function(file, campaign_id, format = 'geojson', pr
     # per-district export, each district's piece tagged and reprojected
     # to a common CRS (4326) before collecting, since sf requires a
     # single matching CRS across everything eventually combined.
-    ha_sf <- snap$smoothed_dfa_sf %||% snap$saved_dfa_sf
+    ha_sf <- .export_valid(snap$smoothed_dfa_sf %||% snap$saved_dfa_sf)
     dfa_worldpop_pop <- snap$dfa_worldpop_pop %||% list()
     if (!is.null(ha_sf) && nrow(ha_sf) > 0) {
       ha_parts[[dname]] <- .with_ha_ids(ha_sf, snap$health_area_ids) |>
