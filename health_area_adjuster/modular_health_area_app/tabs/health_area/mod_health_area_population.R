@@ -121,6 +121,8 @@ healthAreaPopulationServer <- function(
         }
       ")
       
+      # Widths are minimums (stretchH fills wider panels); they add up to
+      # under the ~290px the side panel has on a 1366px laptop screen.
       hot <- rhandsontable::rhandsontable(
         display_df,
         rowHeaders = NULL,
@@ -129,9 +131,9 @@ healthAreaPopulationServer <- function(
         useTypes   = FALSE
       ) |>
         rhandsontable::hot_col("area_name_internal", width = 1,   readOnly = TRUE, renderer = blank_renderer) |>
-        rhandsontable::hot_col(name_col_label,        width = if (show_raw) 150 else 180, readOnly = !allow_rename || isTRUE(in_vertex_mode()), renderer = row_renderer) |>
-        rhandsontable::hot_col(pop_col_label,        width = if (show_raw) 95 else 110,  readOnly = TRUE, renderer = row_renderer)
-      if (show_raw) hot <- rhandsontable::hot_col(hot, raw_label, width = 95, readOnly = TRUE, renderer = row_renderer)
+        rhandsontable::hot_col(name_col_label,        width = if (show_raw) 110 else 160, readOnly = !allow_rename || isTRUE(in_vertex_mode()), renderer = row_renderer) |>
+        rhandsontable::hot_col(pop_col_label,        width = if (show_raw) 80 else 100,  readOnly = TRUE, renderer = row_renderer)
+      if (show_raw) hot <- rhandsontable::hot_col(hot, raw_label, width = 80, readOnly = TRUE, renderer = row_renderer)
       hot |>
         rhandsontable::hot_table(
           highlightRow   = TRUE,

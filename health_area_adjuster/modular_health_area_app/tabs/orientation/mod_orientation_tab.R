@@ -84,7 +84,22 @@ orientationTabUI <- function(id) {
       width = 6,
       div(
         style = 'height: calc(100vh - 120px); position: relative;',
-        leaflet::leafletOutput(ns('map'), width = '100%', height = '100%')
+        leaflet::leafletOutput(ns('map'), width = '100%', height = '100%'),
+        # Zooms to the district in the browser as soon as this tab is shown
+        # (bounds come with the district outline, see the observer in the
+        # server), without waiting for the server to hear about the tab
+        # switch -- it can be busy with the district's context fetches.
+        tags$script(HTML(sprintf("
+          (function(id) {
+            function fit() {
+              var b = window._orientBounds, w = window.HTMLWidgets && HTMLWidgets.find('#' + id);
+              if (!b || !w || !w.getMap()) return;
+              var m = w.getMap(); if (!m.getContainer().offsetWidth) return;
+              m.invalidateSize(); m.fitBounds([[b.ymin, b.xmin], [b.ymax, b.xmax]]);
+            }
+            Shiny.addCustomMessageHandler('orientation_bounds', function(b) { window._orientBounds = b; fit(); });
+            $(document).on('shown.bs.tab', 'a[data-value=\"tab_orientation\"]', function() { setTimeout(fit, 50); });
+          })('%s');", ns('map'))))
       )
     ),
     
@@ -249,6 +264,9 @@ orientationTabServer <- function(
       req(district_sf())
       cat('[orientation] boundary observer fired, district:', isolate(district()), '\n')
       bbox <- sf::st_bbox(district_sf())
+      mx <- 0.05 * (bbox[['xmax']] - bbox[['xmin']]); my <- 0.05 * (bbox[['ymax']] - bbox[['ymin']])
+      session$sendCustomMessage('orientation_bounds', list(xmin = bbox[['xmin']] - mx, xmax = bbox[['xmax']] + mx,
+                                                           ymin = bbox[['ymin']] - my, ymax = bbox[['ymax']] + my))
       leaflet::leafletProxy('map', session = session) |>
         leaflet::clearGroup('district') |>
         leaflet::addPolygons(

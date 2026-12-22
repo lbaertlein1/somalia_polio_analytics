@@ -69,9 +69,19 @@ main_app_server <- function(input, output, session, auth) {
       sf::st_as_sf() |> safe_make_valid() |> sf::st_transform(4326)
   })
 
-  subdivisions_rv <- reactiveVal(NULL)
+  # The four context fetches below are network round trips (ArcGIS, WHO,
+  # site registry). They start once the update that opened the district
+  # has reached the browser, so the maps zoom to it straight away instead
+  # of waiting for every fetch; the overlays follow when they arrive.
+  # The old overlays are cleared at once.
+  district_fetch <- reactiveVal(0L)
   observeEvent(active_district(), {
-    subdivisions_rv(NULL)
+    subdivisions_rv(NULL); campaign_extent_rv(NULL); settlement_extents_rv(NULL); idp_context_rv(NULL)
+    session$onFlushed(function() district_fetch(isolate(district_fetch()) + 1L), once = TRUE)
+  }, ignoreInit = TRUE)
+
+  subdivisions_rv <- reactiveVal(NULL)
+  observeEvent(district_fetch(), {
     req(!is.null(active_district()))
     dsf <- tryCatch(full_district_sf(), error = function(e) NULL)
     req(!is.null(dsf))
@@ -101,13 +111,13 @@ main_app_server <- function(input, output, session, auth) {
   # briefly had was removed) -- the canvas is just the whole blank
   # district instead in that case.
   #
-  # Triggers on active_campaign_id() too, not just active_district() --
+  # Triggers on active_campaign_id() too, not just the district --
   # campaign_extent_url can differ per campaign (db_get_data_source_url's
   # own per-campaign override, set from a campaign's own Manage Districts
   # dialog), so the same district can genuinely need a different fetch
   # under a different campaign.
   campaign_extent_rv <- reactiveVal(NULL)
-  observeEvent(list(active_district(), active_campaign_id()), {
+  observeEvent(list(district_fetch(), active_campaign_id()), {
     campaign_extent_rv(NULL)
     req(!is.null(active_district()))
     dsf <- tryCatch(full_district_sf(), error = function(e) NULL)
@@ -133,8 +143,7 @@ main_app_server <- function(input, output, session, auth) {
   # per-campaign override need), so this only needs to refetch when the
   # district itself changes.
   settlement_extents_rv <- reactiveVal(NULL)
-  observeEvent(active_district(), {
-    settlement_extents_rv(NULL)
+  observeEvent(district_fetch(), {
     req(!is.null(active_district()))
     dsf <- tryCatch(full_district_sf(), error = function(e) NULL)
     req(!is.null(dsf))
@@ -153,8 +162,7 @@ main_app_server <- function(input, output, session, auth) {
   # Facilities tab's own fetch for the same district are a cache hit
   # against each other, not a duplicate network round trip.
   idp_context_rv <- reactiveVal(NULL)
-  observeEvent(active_district(), {
-    idp_context_rv(NULL)
+  observeEvent(district_fetch(), {
     req(!is.null(active_district()))
     dsf <- tryCatch(full_district_sf(), error = function(e) NULL)
     req(!is.null(dsf))
@@ -611,7 +619,8 @@ main_app_server <- function(input, output, session, auth) {
                  district_r       = sites_district,
                  health_area_r    = reactive(if (isTRUE(team_area_session$active()) &&
                                                  identical(sites_district(), active_district())) active_team_health_area() else NULL),
-                 username_r       = reactive(auth$username))
+                 username_r       = reactive(auth$username),
+                 active_r         = reactive(identical(input$main_tabs, 'tab_sites')))
 
   # ===========================================================================
   # Facility restore side-effect — extracting submitted_facilities from a

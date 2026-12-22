@@ -55,7 +55,11 @@ sitesTabUI <- function(id) {
   )
 }
 
-sitesTabServer <- function(id, campaign_id_r, district_r, health_area_r = reactive(NULL), username_r) {
+# active_r: TRUE while the Sites tab is open. Loading the registry and team
+# maps and drawing the map wait for it, so opening a district elsewhere
+# doesn't pay for this tab.
+sitesTabServer <- function(id, campaign_id_r, district_r, health_area_r = reactive(NULL), username_r,
+                           active_r = reactive(TRUE)) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
 
@@ -77,8 +81,8 @@ sitesTabServer <- function(id, campaign_id_r, district_r, health_area_r = reacti
     })
     district_code <- reactive(district_sf()$DIST_UID[1])
 
-    # Load the registry the first time a district is chosen.
-    observeEvent(district_sf(), { if (is.null(reg())) load_registry() }, ignoreInit = FALSE)
+    # Load the registry the first time the tab is open with a district.
+    observeEvent(list(district_sf(), active_r()), { req(isTRUE(active_r())); if (is.null(reg())) load_registry() }, ignoreInit = FALSE)
 
     # ---- health areas / team areas (session campaign's current versions) ----
     shared_version <- reactive({
@@ -145,6 +149,7 @@ sitesTabServer <- function(id, campaign_id_r, district_r, health_area_r = reacti
                   selected = if (isTRUE(sel %in% ch)) sel else "")
     })
     observe({
+      req(isTRUE(active_r()))
       tm <- team_sf(); han <- sel_ha()
       if (!is.null(tm) && !is.null(han)) tm <- tm[tm$health_area == han, , drop = FALSE]
       ch <- if (is.null(tm) || !nrow(tm)) character(0) else {
@@ -298,7 +303,7 @@ sitesTabServer <- function(id, campaign_id_r, district_r, health_area_r = reacti
 
     # Health / team area outlines; selected area highlighted and zoomed to.
     observe({
-      req(input$map_ready)
+      req(input$map_ready, isTRUE(active_r()))
       ha <- ha_sf(); tm <- team_sf(); vp <- view_poly()
       p <- leaflet::leafletProxy("map") |> leaflet::clearGroup("areas")
       if (!is.null(ha)) p <- p |> leaflet::addPolygons(data = ha, fill = FALSE, color = "#475569", weight = 1.5,
@@ -340,7 +345,7 @@ sitesTabServer <- function(id, campaign_id_r, district_r, health_area_r = reacti
     extents_sf <- reactive(tryCatch(fetch_settlement_extents_for_district(district_sf()), error = function(e) NULL))
 
     observe({
-      req(input$map_ready)
+      req(input$map_ready, isTRUE(active_r()))
       p <- leaflet::leafletProxy("map") |> leaflet::clearGroup("Subdivisions")
       subs <- subdivisions_sf()
       if (is.null(subs) || !nrow(subs)) return()
@@ -357,7 +362,7 @@ sitesTabServer <- function(id, campaign_id_r, district_r, health_area_r = reacti
       }
     })
     observe({
-      req(input$map_ready)
+      req(input$map_ready, isTRUE(active_r()))
       p <- leaflet::leafletProxy("map") |> leaflet::clearGroup("Settlement extents")
       se <- extents_sf()
       if (is.null(se) || !nrow(se)) return()
@@ -365,7 +370,7 @@ sitesTabServer <- function(id, campaign_id_r, district_r, health_area_r = reacti
                                 dashArray = "2,4", fill = FALSE, opacity = 0.8)
     })
     observe({
-      req(input$map_ready)
+      req(input$map_ready, isTRUE(active_r()))
       p <- leaflet::leafletProxy("map") |> leaflet::clearGroup("SIA coordination sites")
       f <- coord_sf()
       if (is.null(f)) return()
@@ -380,7 +385,7 @@ sitesTabServer <- function(id, campaign_id_r, district_r, health_area_r = reacti
     # back when a move is cancelled or blocked).
     redraw <- reactiveVal(0)
     observe({
-      req(input$map_ready)
+      req(input$map_ready, isTRUE(active_r()))
       redraw()
       s <- view_sites()
       p <- leaflet::leafletProxy("map") |> leaflet::clearGroup("sites")
