@@ -64,6 +64,8 @@ The **Population figures** box above the table shows the district's WorldPop U5 
 - **Add / Edit In-Scope Field U5** — the district's field figure (Campaign Scope itself locks once Facilities work begins, so this is where to add or change it afterwards).
 - **Edit health area Field Target U5s** — reopens the Team Planning Targets dialog below, once health areas have been saved.
 
+To fill the figures in Excel instead, for example when they come from a microplan, use **download template** under the two links. The file lists every health area with its WorldPop U5 and the figures saved now; fill in the yellow cells (Field Target U5, Field requested teams, and In-Scope Field U5 on the District sheet) and send it back with **upload filled template**. The tool shows what will change before you press **Save**. An empty cell clears that figure, a cell it can't read keeps the saved figure, and rows are matched on the Health area ID column, so a health area renamed since the download still matches.
+
 Both work at any time, including for a district whose health or team areas are already mapped or published, and save straight away. They only change population figures — never any boundary, and they don't create a new version. See the [Glossary](reference) for all the population names.
 
 The **Team Planning Targets** dialog lets you override this for individual health areas if the WorldPop estimate or the standard formula doesn't match what's actually needed on the ground:

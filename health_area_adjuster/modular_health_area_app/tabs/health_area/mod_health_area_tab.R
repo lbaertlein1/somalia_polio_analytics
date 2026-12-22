@@ -55,6 +55,10 @@ healthAreaTabServer <- function(
     # (db_publish_version() then works the plan out itself).
     make_current_fn          = NULL,
     plan_publish_fn          = NULL,
+    # health_area_ids_fn() -> {dfa_name: {health_area_id, ...}} of the open
+    # version as saved now; rows of an uploaded population template are
+    # matched on these IDs (helpers/population_template.R).
+    health_area_ids_fn       = NULL,
     actor_role_r             = reactive('user'),
     # Context-only overlays, shown the same way subdivisions_r already
     # is -- see server.R's settlement_extents_rv / idp_context_rv.
@@ -390,9 +394,102 @@ healthAreaTabServer <- function(
           if (!is.null(set_team_targets_fn) && !is.null(rv$saved_dfa_sf))
             tagList(' | ', actionLink(session$ns('edit_team_targets'), 'Edit health area Field Target U5s'))
         ),
+        if (!is.null(set_team_targets_fn) && !is.null(set_scope_population_fn) && !is.null(rv$saved_dfa_sf))
+          div(style = 'margin-top:2px;', 'Or fill them in Excel: ',
+              downloadLink(session$ns('pop_template_download'), 'download template'), ' | ',
+              actionLink(session$ns('pop_template_upload'), 'upload filled template')),
         div(style = 'color:#94a3b8;', 'Changing these never changes any boundary.')
       )
     })
+
+    # ---- Population figures template (download, fill, upload) -------------
+    # Pre-filled with the figures saved now; on upload the changes are shown
+    # and saved in place with the same functions as the two edit dialogs.
+    .template_rows <- function() {
+      req(!is.null(rv$pop_table))
+      a <- rv$pop_table[!(rv$pop_table$area_name %in% c('District Total', extra_dfa_names)), , drop = FALSE]
+      ids <- if (is.null(health_area_ids_fn)) list() else health_area_ids_fn()
+      tg <- function(n, f) { v <- (rv$team_targets[[n]] %||% list())[[f]]; if (is.null(v) || length(v) == 0) NA_real_ else as.numeric(v[[1]]) }
+      data.frame(id = vapply(a$area_name, function(n) as.character((ids[[n]] %||% list())$health_area_id %||% '')[1], character(1)),
+                 name = a$area_name, wp = a$raw_worldpop %||% NA_real_, scaled = a$est_u5_pop,
+                 target = vapply(a$area_name, tg, numeric(1), f = 'target_pop'),
+                 teams  = vapply(a$area_name, tg, numeric(1), f = 'requested_teams'), stringsAsFactors = FALSE)
+    }
+
+    output$pop_template_download <- downloadHandler(
+      filename = function() paste0('population_figures_', gsub('[^A-Za-z0-9]+', '_', district() %||% 'district'), '.xlsx'),
+      content = function(file) {
+        field <- .unwrap_num((scope_pop_r() %||% list())$scope_target_pop)
+        wp    <- tryCatch(in_scope_worldpop(), error = function(e) NA_real_)
+        write_population_template(file, district(), .template_rows(), list(wp = wp, field = if (is.na(field)) NA else field))
+      })
+
+    pop_upload_pending <- reactiveVal(NULL)
+    observeEvent(input$pop_template_upload, {
+      req(!isTRUE(in_vertex_mode()))
+      pop_upload_pending(NULL)
+      showModal(modalDialog(
+        title = 'Upload population figures', size = 'm', easyClose = FALSE,
+        footer = tagList(modalButton('Cancel'), actionButton(session$ns('pop_template_save'), 'Save', class = 'btn btn-primary')),
+        fileInput(session$ns('pop_template_file'), 'Filled template (.xlsx)', accept = '.xlsx', width = '100%'),
+        uiOutput(session$ns('pop_template_preview'))
+      ))
+    }, ignoreInit = TRUE)
+
+    observeEvent(input$pop_template_file, {
+      f <- input$pop_template_file
+      req(!is.null(f))
+      up <- read_population_template(f$datapath)
+      if (is.null(up$rows)) { pop_upload_pending(list(problems = up$problems, changes = NULL)); return() }
+      cur <- .template_rows()
+      ids <- if (is.null(health_area_ids_fn)) list() else health_area_ids_fn()
+      m <- match_population_template(up, ids, cur$name)
+      j <- match(m$map$name, cur$name)
+      m$map$target[m$map$keep_target] <- cur$target[j][m$map$keep_target]
+      m$map$teams[m$map$keep_teams]   <- cur$teams[j][m$map$keep_teams]
+      same <- function(a, b) (is.na(a) & is.na(b)) | (!is.na(a) & !is.na(b) & a == b)
+      changed <- !(same(m$map$target, cur$target[j]) & same(m$map$teams, cur$teams[j]))
+      field_now <- .unwrap_num((scope_pop_r() %||% list())$scope_target_pop)
+      pop_upload_pending(list(problems = m$problems, map = m$map[changed, , drop = FALSE], old = cur[j[changed], , drop = FALSE],
+                              scope_field = up$scope_field, scope_changed = !same(up$scope_field, field_now), field_now = field_now))
+    }, ignoreInit = TRUE)
+
+    output$pop_template_preview <- renderUI({
+      p <- pop_upload_pending()
+      req(!is.null(p))
+      fmt <- function(v) ifelse(is.na(v), 'empty', format(round(v), big.mark = ','))
+      tagList(
+        if (length(p$problems)) div(style = 'color:#b45309;font-size:12px;margin-bottom:6px;', lapply(p$problems, tags$div)),
+        if (!is.null(p$map)) {
+          n <- nrow(p$map)
+          if (n == 0 && !isTRUE(p$scope_changed)) tags$p(style = 'font-size:13px;', 'No figures differ from what is saved now.')
+          else div(style = 'font-size:12px;max-height:300px;overflow-y:auto;',
+            if (isTRUE(p$scope_changed)) tags$p(sprintf('In-Scope Field U5: %s to %s', fmt(p$field_now), fmt(p$scope_field))),
+            if (n) tags$table(class = 'table table-condensed', style = 'font-size:12px;',
+              tags$thead(tags$tr(tags$th('Health area'), tags$th('Field Target U5'), tags$th('Field requested teams'))),
+              tags$tbody(lapply(seq_len(n), function(i) tags$tr(tags$td(p$map$name[i]),
+                tags$td(sprintf('%s to %s', fmt(p$old$target[i]), fmt(p$map$target[i]))),
+                tags$td(sprintf('%s to %s', fmt(p$old$teams[i]), fmt(p$map$teams[i])))))))
+          )
+        }
+      )
+    })
+
+    observeEvent(input$pop_template_save, {
+      p <- pop_upload_pending()
+      if (is.null(p) || is.null(p$map)) { showNotification('Choose a filled template first.', type = 'warning', duration = 4); return() }
+      ok <- TRUE
+      if (nrow(p$map)) {
+        tt <- rv$team_targets %||% list()
+        for (i in seq_len(nrow(p$map)))
+          tt[[p$map$name[i]]] <- list(target_pop = p$map$target[i], requested_teams = as.integer(p$map$teams[i]))
+        ok <- isTRUE(set_team_targets_fn(tt))
+        if (ok) { rv$team_targets <- tt; recompute_population_table(rv$current_assignments) }
+      }
+      if (ok && isTRUE(p$scope_changed))
+        ok <- isTRUE(set_scope_population_fn(p$scope_field, tryCatch(in_scope_worldpop(), error = function(e) NA_real_)))
+      if (ok) { pop_upload_pending(NULL); removeModal() }
+    }, ignoreInit = TRUE)
 
     observeEvent(input$edit_team_targets, {
       req(!isTRUE(in_vertex_mode()))

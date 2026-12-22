@@ -522,6 +522,10 @@ main_app_server <- function(input, output, session, auth) {
     set_team_targets_fn      = function(team_targets) health_area_session$set_team_targets(team_targets),
     make_current_fn          = function(actor_role, team_plan = NULL) health_area_session$make_current(actor_role = actor_role, team_plan = team_plan),
     plan_publish_fn          = health_area_session$plan_publish,
+    health_area_ids_fn       = function() {
+      vid <- health_area_session$version_id()
+      if (is.null(vid)) list() else tryCatch(db_get_health_area_ids(pool, vid), error = function(e) list())
+    },
     actor_role_r             = actor_role_r,
     draft_key_r              = draft_key('areas', health_area_session$version_id)
   )

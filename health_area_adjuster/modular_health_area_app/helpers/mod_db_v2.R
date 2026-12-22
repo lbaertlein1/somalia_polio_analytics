@@ -1780,6 +1780,13 @@ db_archive_team_area_version <- function(pool, team_version_id) {
 #' data frame (not NULL) if there's no current health-area version yet, or
 #' it has no real health areas — callers can treat both the same way
 #' ("nothing to show") without an extra is.null() check.
+#' {dfa_name: {health_area_id, facility_id}} of one version, as saved now.
+db_get_health_area_ids <- function(pool, version_id) {
+  r <- .db_query(pool, "SELECT health_area_ids::text ids FROM mapping_versions WHERE version_id = ?v",
+                 list(v = as.integer(version_id)))
+  if (nrow(r) == 0) list() else (.from_json_db(r$ids[1] %||% NA_character_) %||% list())
+}
+
 #' Health areas of a district with an unpublished (draft) team map version,
 #' e.g. one unpublished when its health area was changed (team_refit.R).
 db_get_team_draft_health_areas <- function(pool, campaign_id, district_name) {

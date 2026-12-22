@@ -79,6 +79,7 @@ source('helpers/boundary_editor.R', local = TRUE)   # Save, Submit, Refine and d
 source('helpers/track_drawing.R', local = TRUE)     # draws areas from where teams went in an earlier campaign
 source('helpers/download_helpers_v2.R', local = TRUE)
 source('helpers/mod_db_v2.R', local = TRUE)
+source('helpers/population_template.R', local = TRUE) # download-fill-upload Excel template for field population figures
 source('helpers/team_refit.R', local = TRUE)       # what happens to published team maps when health areas are published again
 source('helpers/subdivision_helpers.R', local = TRUE)
 source('helpers/variable_grid.R', local = TRUE)   # "finer grid in towns" paint grid (per-version paint_grid_spec)
